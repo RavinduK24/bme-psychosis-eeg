@@ -1,0 +1,42 @@
+# Raw EEG / datasets
+data/
+cache/
+eeg_cache/
+.eegdash_cache/
+
+# Processed data
+processed/
+outputs/
+artifacts/
+
+# EEG file formats
+*.edf
+*.bdf
+*.set
+*.eeg
+*.vhdr
+*.vmrk
+*.fif
+
+# Arrays / ML models
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Secrets
+.env
+
+# OS
+.DS_Store
+Thumbs.db
