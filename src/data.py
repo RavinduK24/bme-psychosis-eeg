@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+import requests
 
 
 LABEL_MAP = {"Control": 0, "Psychosis": 1}
@@ -27,14 +30,136 @@ def canonical_channel_name(name: str) -> str:
     return aliases.get(upper, value)
 
 
-def run_nemar_download(
+def _file_checksum(path: Path, algorithm: str) -> str:
+    """Calculate checksums used by the NEMAR version manifest."""
+    normalized = algorithm.lower()
+    if normalized == "md5":
+        digest = hashlib.md5()
+    elif normalized == "git":
+        digest = hashlib.sha1()
+        digest.update(f"blob {path.stat().st_size}\0".encode())
+    else:
+        raise ValueError(f"Unsupported NEMAR checksum algorithm: {algorithm}")
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(4 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _manifest_entry_is_valid(path: Path, entry: Mapping[str, Any], verify_checksum: bool) -> bool:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != int(entry["size"]):
+        return False
+    return not verify_checksum or _file_checksum(path, str(entry["checksum_algorithm"])) == str(entry["checksum"])
+
+
+def run_nemar_http_download(
     nemar_id: str,
     raw_root: str | Path,
-    version: str | None = None,
+    version: str,
+    subjects: Sequence[str] | None = None,
+    *,
+    retries: int = 3,
+    chunk_size: int = 4 * 1024 * 1024,
+) -> Path:
+    """Resume a version-pinned NEMAR download using its public HTTP manifest."""
+    root = Path(raw_root)
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / nemar_id
+    target.mkdir(parents=True, exist_ok=True)
+    release = version if str(version).startswith("v") else f"v{version}"
+    manifest_url = f"https://data.nemar.org/{nemar_id}/{release}/manifest.json"
+    manifest_response = requests.get(manifest_url, timeout=(15, 120))
+    manifest_response.raise_for_status()
+    manifest_bytes = manifest_response.content
+    entries = manifest_response.json()
+    if not isinstance(entries, list):
+        raise RuntimeError(f"Unexpected NEMAR manifest format at {manifest_url}")
+    if subjects:
+        requested = {str(subject) for subject in subjects}
+        entries = [
+            entry
+            for entry in entries
+            if not str(entry["path"]).startswith("sub-")
+            or str(entry["path"]).split("/", 1)[0] in requested
+        ]
+    marker_path = target / ".bme_http_download.json"
+    manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
+    marker = {}
+    if marker_path.exists():
+        try:
+            marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            marker = {}
+    trust_sizes = marker.get("manifest_sha256") == manifest_hash and marker.get("complete") is True
+
+    total = len(entries)
+    for position, entry in enumerate(entries, start=1):
+        relative = Path(str(entry["path"]))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise RuntimeError(f"Unsafe path in NEMAR manifest: {relative}")
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if _manifest_entry_is_valid(destination, entry, verify_checksum=not trust_sizes):
+            continue
+        if destination.exists() or destination.is_symlink():
+            destination.unlink()
+        partial = destination.with_name(destination.name + ".part")
+        expected_size = int(entry["size"])
+        url = str(entry.get("bytes_url") or entry["url"])
+        for attempt in range(retries):
+            current_size = partial.stat().st_size if partial.exists() else 0
+            if current_size == expected_size and _manifest_entry_is_valid(
+                partial, entry, verify_checksum=True
+            ):
+                partial.replace(destination)
+                break
+            if current_size > expected_size:
+                partial.unlink()
+                current_size = 0
+            headers = {"Range": f"bytes={current_size}-"} if current_size else {}
+            try:
+                with requests.get(url, headers=headers, stream=True, timeout=(15, 300)) as response:
+                    response.raise_for_status()
+                    append = current_size > 0 and response.status_code == 206
+                    mode = "ab" if append else "wb"
+                    with partial.open(mode) as handle:
+                        for chunk in response.iter_content(chunk_size=chunk_size):
+                            if chunk:
+                                handle.write(chunk)
+                if _manifest_entry_is_valid(partial, entry, verify_checksum=True):
+                    partial.replace(destination)
+                    break
+                partial.unlink(missing_ok=True)
+                raise IOError(f"Size or checksum mismatch for {relative}")
+            except (OSError, requests.RequestException) as error:
+                if attempt + 1 >= retries:
+                    raise RuntimeError(f"Failed to download {relative} after {retries} attempts") from error
+                time.sleep(2**attempt)
+        if position == 1 or position % 10 == 0 or position == total:
+            print(f"{nemar_id} {release}: verified {position}/{total} files")
+    marker_path.write_text(
+        json.dumps(
+            {
+                "dataset": nemar_id,
+                "version": release,
+                "manifest_sha256": manifest_hash,
+                "files": total,
+                "complete": True,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return target
+
+
+def _run_nemar_cli_download(
+    nemar_id: str,
+    raw_root: str | Path,
     subjects: Sequence[str] | None = None,
     executable: str = "nemar",
 ) -> Path:
-    """Download/resume a NEMAR dataset and pin its Git checkout to a release."""
+    """Download or resume using the optional NEMAR CLI backend."""
     if shutil.which(executable) is None:
         raise RuntimeError("nemar-cli is missing; run `npm install -g nemar-cli` first")
     root = Path(raw_root)
@@ -60,6 +185,28 @@ def run_nemar_download(
             check=True,
         )
     return target
+
+
+def run_nemar_download(
+    nemar_id: str,
+    raw_root: str | Path,
+    version: str,
+    subjects: Sequence[str] | None = None,
+    executable: str = "nemar",
+    backend: str = "http",
+) -> Path:
+    """Download a NEMAR release with HTTP as the Drive-safe default."""
+    if backend == "http":
+        return run_nemar_http_download(nemar_id, raw_root, version, subjects)
+    if backend == "nemar":
+        return _run_nemar_cli_download(nemar_id, raw_root, subjects, executable)
+    if backend == "auto":
+        try:
+            return _run_nemar_cli_download(nemar_id, raw_root, subjects, executable)
+        except (RuntimeError, subprocess.CalledProcessError) as error:
+            print(f"NEMAR CLI failed ({error}); switching to the HTTPS manifest downloader.")
+            return run_nemar_http_download(nemar_id, raw_root, version, subjects)
+    raise ValueError("download backend must be 'http', 'nemar', or 'auto'")
 
 
 def _find_one(directory: Path, pattern: str) -> Path | None:

@@ -117,7 +117,12 @@ def prepare_manifest(config: Mapping[str, Any], paths: ProjectPaths, download: b
     if download:
         for role in ("development", "external"):
             spec = config["datasets"][role]
-            run_nemar_download(spec["nemar_id"], paths.raw, spec["nemar_version"])
+            run_nemar_download(
+                spec["nemar_id"],
+                paths.raw,
+                spec["nemar_version"],
+                backend=str(config["project"].get("download_backend", "http")),
+            )
     manifest = build_manifest(paths.raw, config)
     validation = validate_manifest(manifest, config, require_downloads=True)
     save_manifest(manifest, paths.processed / "manifest.parquet")

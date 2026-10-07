@@ -7,7 +7,14 @@ import pytest
 
 import src.data as data_module
 from src.config import ProjectPaths, config_hash, load_config
-from src.data import build_manifest, common_eeg_channels, run_nemar_download, validate_manifest
+from src.data import (
+    _file_checksum,
+    build_manifest,
+    common_eeg_channels,
+    run_nemar_download,
+    run_nemar_http_download,
+    validate_manifest,
+)
 from src.features import artifact_is_current
 
 
@@ -81,10 +88,68 @@ def test_nemar_download_is_resumable(tmp_path, monkeypatch):
         lambda command, cwd, check: calls.append((command, Path(cwd), check)),
     )
     (tmp_path / "on003944").mkdir()
-    target = run_nemar_download("on003944", tmp_path, "1.0.0")
+    target = run_nemar_download("on003944", tmp_path, "1.0.0", backend="nemar")
     assert calls[0][0] == ["nemar", "dataset", "download", "on003944", "--resume"]
     assert calls[0][1] == tmp_path
-    run_nemar_download("on003944", tmp_path, "1.0.0")
+    run_nemar_download("on003944", tmp_path, "1.0.0", backend="nemar")
     assert calls[-1][0] == ["nemar", "dataset", "download", "on003944", "--resume"]
     assert calls[-1][1] == tmp_path
     assert target == tmp_path / "on003944"
+
+
+def test_nemar_manifest_checksum_algorithms(tmp_path):
+    payload = tmp_path / "payload.bin"
+    payload.write_bytes(b"hello world\n")
+    assert _file_checksum(payload, "md5") == "6f5902ac237024bdd0c176cb93063dc4"
+    assert _file_checksum(payload, "git") == "3b18e512dba79e4c8300dd08aeb37f8e728b8dad"
+
+
+def test_http_manifest_download_is_verified_and_resumable(tmp_path, monkeypatch):
+    content = b"synthetic brainvision data"
+    manifest = [
+        {
+            "path": "sub-001/eeg/sub-001_task-Rest_eeg.eeg",
+            "size": len(content),
+            "checksum_algorithm": "md5",
+            "checksum": "e5a5d4ec2edcd545603c590a7a55c88b",
+            "bytes_url": "https://example.test/file",
+        }
+    ]
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, payload=None, json_payload=None, status_code=200):
+            self.content = payload or b""
+            self._json = json_payload
+            self.status_code = status_code
+
+        def json(self):
+            return self._json
+
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, chunk_size):
+            yield self.content
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_get(url, **kwargs):
+        calls.append((url, kwargs))
+        if url.endswith("manifest.json"):
+            payload = json.dumps(manifest).encode()
+            return FakeResponse(payload=payload, json_payload=manifest)
+        return FakeResponse(payload=content)
+
+    monkeypatch.setattr(data_module.requests, "get", fake_get)
+    target = run_nemar_http_download("on-test", tmp_path, "1.0.0")
+    downloaded = target / manifest[0]["path"]
+    assert downloaded.read_bytes() == content
+    assert (target / ".bme_http_download.json").exists()
+    first_call_count = len(calls)
+    run_nemar_http_download("on-test", tmp_path, "1.0.0")
+    assert len(calls) == first_call_count + 1

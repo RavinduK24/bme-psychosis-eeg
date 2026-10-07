@@ -30,9 +30,12 @@ MyDrive/bme-psychosis-eeg/
   cache/
 ```
 
-Install the Python requirements with `pip install -r requirements.txt` and the
-resumable NEMAR downloader with `npm install -g nemar-cli`. Raw EEG, arrays,
-models, and outputs are ignored by Git.
+Install the Python requirements with `pip install -r requirements.txt`. The
+default downloader reads each pinned NEMAR release manifest over HTTPS,
+continues interrupted files from `.part` artifacts, and validates their size
+and MD5/Git-object checksum before use. It does not require Bun, DataLad,
+git-annex, or the NEMAR CLI. Raw EEG, arrays, models, and outputs are ignored by
+Git.
 
 In a fresh Colab runtime, clone the code only; the large datasets remain in
 Drive and are reused across sessions:
@@ -49,9 +52,9 @@ read-only access to this repository and add it in Colab under **Secrets** as
 not write it into the repository URL or Git configuration. Public repositories
 do not need this secret.
 
-The data-validity notebook also installs DataLad, git-annex, and Bun before the
-NEMAR CLI. These are required by current NEMAR releases; npm alone is not
-sufficient.
+An optional CLI backend remains available by changing
+`project.download_backend` to `nemar` in `configs/base.yaml`, but the HTTPS
+backend is recommended for Colab and Google Drive.
 
 ## Design rules
 

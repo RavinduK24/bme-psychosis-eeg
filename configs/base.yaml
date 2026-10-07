@@ -3,6 +3,7 @@ project:
   seed: 2026
   feature_version: v1
   drive_root: /content/drive/MyDrive/bme-psychosis-eeg
+  download_backend: http
 
 datasets:
   development:
