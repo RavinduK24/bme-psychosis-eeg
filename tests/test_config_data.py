@@ -80,11 +80,11 @@ def test_nemar_download_is_resumable(tmp_path, monkeypatch):
         "run",
         lambda command, cwd, check: calls.append((command, Path(cwd), check)),
     )
+    (tmp_path / "on003944").mkdir()
+    (tmp_path / "on003944" / ".git").mkdir()
     target = run_nemar_download("on003944", tmp_path, "1.0.0")
-    assert calls[0][0] == ["nemar", "dataset", "download", "on003944"]
-    assert calls[1][0] == ["git", "checkout", "--detach", "v1.0.0"]
-    assert calls[2][0] == ["nemar", "dataset", "get", "."]
-    target.mkdir()
+    assert calls[0][0] == ["git", "checkout", "--detach", "v1.0.0"]
+    assert calls[1][0] == ["nemar", "dataset", "get", "."]
     run_nemar_download("on003944", tmp_path, "1.0.0")
     assert calls[-2][0] == ["git", "checkout", "--detach", "v1.0.0"]
     assert calls[-1][0] == ["nemar", "dataset", "get", "."]

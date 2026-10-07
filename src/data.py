@@ -40,20 +40,25 @@ def run_nemar_download(
     root = Path(raw_root)
     root.mkdir(parents=True, exist_ok=True)
     target = root / nemar_id
-    if target.exists():
-        if version:
-            tag = version if str(version).startswith("v") else f"v{version}"
-            subprocess.run(["git", "checkout", "--detach", tag], cwd=target, check=True)
-        subprocess.run([executable, "dataset", "get", "."], cwd=target, check=True)
-    else:
+    if target.exists() and not (target / ".git").exists():
+        raise RuntimeError(
+            f"{target} exists but is not a resumable Git checkout; rename it before retrying"
+        )
+    if not target.exists():
         command = [executable, "dataset", "download", nemar_id]
         if subjects:
             command.extend(["--subjects", ",".join(subjects)])
-        subprocess.run(command, cwd=root, check=True)
-        if version:
-            tag = version if str(version).startswith("v") else f"v{version}"
-            subprocess.run(["git", "checkout", "--detach", tag], cwd=target, check=True)
-            subprocess.run([executable, "dataset", "get", "."], cwd=target, check=True)
+        try:
+            subprocess.run(command, cwd=root, check=True)
+        except subprocess.CalledProcessError:
+            # NEMAR can leave a valid DataLad checkout after an interrupted
+            # first download. Continue below so git-annex resumes its content.
+            if not (target / ".git").exists():
+                raise
+    if version:
+        tag = version if str(version).startswith("v") else f"v{version}"
+        subprocess.run(["git", "checkout", "--detach", tag], cwd=target, check=True)
+    subprocess.run([executable, "dataset", "get", "."], cwd=target, check=True)
     return target
 
 
