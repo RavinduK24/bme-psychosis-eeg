@@ -1,1 +1,527 @@
-"""Model training utilities."""
+"""Command-line orchestration used by the Colab notebooks."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import joblib
+import numpy as np
+import pandas as pd
+from scipy.stats import spearmanr
+
+from .config import ProjectPaths, config_hash, load_config, seed_everything
+from .data import (
+    build_manifest,
+    common_eeg_channels,
+    load_feature_table,
+    run_nemar_download,
+    save_manifest,
+    validate_manifest,
+)
+from .evaluation import (
+    acquisition_shift_auc,
+    acquisition_shift_auc_after_combat,
+    choose_model,
+    classification_metrics,
+    combat_cross_validate_fixed,
+    combat_external_sensitivity,
+    evaluate_external,
+    feature_stability,
+    fit_locked_model,
+    holm_adjust,
+    nested_cv_evaluate,
+    paired_bootstrap_difference,
+    permutation_auc_test,
+    select_threshold,
+    stratified_bootstrap_metrics,
+)
+from .explain import (
+    bootstrap_stability,
+    compute_shap_values,
+    foldwise_stability,
+    heldout_shap,
+    mean_absolute_importance,
+    plot_band_topomaps,
+    plot_importance_heatmap,
+)
+from .features import aggregate_subject_artifacts, save_feature_schema
+from .models import (
+    ModelSpec,
+    build_model_registry,
+    demographic_pipeline,
+    eeg_demographic_pipeline,
+)
+from .preprocessing import preprocess_manifest, runtime_metadata
+
+
+def _json_default(value: Any) -> Any:
+    if isinstance(value, (np.integer, np.floating)):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, Path):
+        return str(value)
+    raise TypeError(f"Cannot serialize {type(value)!r}")
+
+
+def _write_json(payload: Mapping[str, Any], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, default=_json_default), encoding="utf-8")
+
+
+def _write_result_metadata(
+    config: Mapping[str, Any], directory: Path, feature_set: str, feature_columns: Sequence[str]
+) -> None:
+    _write_json(
+        {
+            "config_hash": config_hash(config),
+            "feature_version": str(config["project"]["feature_version"]),
+            "seed": int(config["project"]["seed"]),
+            "feature_set": feature_set,
+            "feature_columns": list(feature_columns),
+        },
+        directory / "run_metadata.json",
+    )
+
+
+def _feature_columns(table: pd.DataFrame, feature_set: str) -> list[str]:
+    suffix = "__rel" if feature_set == "relative" else "__logabs"
+    columns = [column for column in table if column.endswith(suffix)]
+    if not columns:
+        raise ValueError(f"No {feature_set} feature columns found")
+    return columns
+
+
+def _require_processed_coverage(
+    table: pd.DataFrame, config: Mapping[str, Any], roles: Sequence[str]
+) -> None:
+    """Refuse modelling until every raw participant has a QC artifact."""
+    for role in roles:
+        spec = config["datasets"][role]
+        cohort = spec["openneuro_id"]
+        observed = int((table["cohort"] == cohort).sum())
+        expected = int(spec["expected_subjects"])
+        if observed != expected:
+            raise RuntimeError(
+                f"Processed coverage incomplete for {cohort}: expected {expected} participants, found {observed}"
+            )
+        cohort_qc = table.loc[table["cohort"] == cohort, "qc_pass"]
+        if cohort_qc.isna().any():
+            raise RuntimeError(f"Processed coverage incomplete for {cohort}: missing QC decisions")
+
+
+def prepare_manifest(config: Mapping[str, Any], paths: ProjectPaths, download: bool = False) -> tuple[pd.DataFrame, dict[str, Any]]:
+    if download:
+        for role in ("development", "external"):
+            spec = config["datasets"][role]
+            run_nemar_download(spec["nemar_id"], paths.raw, spec["nemar_version"])
+    manifest = build_manifest(paths.raw, config)
+    validation = validate_manifest(manifest, config, require_downloads=True)
+    save_manifest(manifest, paths.processed / "manifest.parquet")
+    _write_json(validation, paths.processed / "manifest_validation.json")
+    if not validation["ok"]:
+        raise ValueError("Dataset validation failed: " + "; ".join(validation["problems"]))
+    channels = common_eeg_channels(manifest)
+    save_feature_schema(channels, list(config["preprocessing"]["bands"]), paths.processed)
+    return manifest, validation
+
+
+def run_preprocessing(
+    config: Mapping[str, Any],
+    paths: ProjectPaths,
+    *,
+    limit: int | None = None,
+    force: bool = False,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    manifest_path = paths.processed / "manifest.parquet"
+    manifest = pd.read_parquet(manifest_path)
+    channels_path = paths.processed / "channels.json"
+    channels = json.loads(channels_path.read_text(encoding="utf-8")) if channels_path.exists() else common_eeg_channels(manifest)
+    updated, report = preprocess_manifest(manifest, config, channels, paths.processed / "subjects", limit=limit, force=force)
+    save_manifest(updated, manifest_path)
+    report.to_csv(paths.processed / "qc_summary.csv", index=False)
+    aggregate_subject_artifacts(updated, paths.processed / "subjects", paths.processed / "features_subject.parquet")
+    _write_json(runtime_metadata(config), paths.processed / "runtime.json")
+    _write_json(dict(config), paths.processed / "config_snapshot.json")
+    return updated, report
+
+
+def _save_nested_result(result: Any, directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    result.predictions.to_parquet(directory / "oof_predictions.parquet", index=False)
+    result.fold_metrics.to_csv(directory / "fold_metrics.csv", index=False)
+    result.summary.to_csv(directory / "model_summary.csv", index=False)
+
+
+def _aggregate_repeated_shap(values: np.ndarray, index_table: pd.DataFrame) -> np.ndarray:
+    unique = sorted(index_table["row_index"].unique())
+    return np.stack([values[index_table["row_index"].to_numpy() == index].mean(axis=0) for index in unique])
+
+
+def run_baselines(
+    config: Mapping[str, Any],
+    paths: ProjectPaths,
+    *,
+    feature_set: str = "relative",
+    include_shap: bool = True,
+    include_ablations: bool = True,
+) -> dict[str, Any]:
+    table = pd.read_parquet(paths.processed / "features_subject.parquet")
+    _require_processed_coverage(table, config, ["development"])
+    development = table.loc[(table["cohort"] == "ds003944") & table["qc_pass"].astype(bool)].reset_index(drop=True)
+    columns = _feature_columns(development, feature_set)
+    X = development[columns]
+    y = development["label"].astype(int)
+    metadata = development[[column for column in ("participant_id", "cohort", "acquisition", "age", "sex", "medication_cpz") if column in development]]
+    registry = build_model_registry(config)
+    result = nested_cv_evaluate(X, y, metadata, registry, config)
+    baseline_dir = paths.results / "baseline" / feature_set
+    _save_nested_result(result, baseline_dir)
+    _write_result_metadata(config, baseline_dir, feature_set, columns)
+    selected = choose_model(result.summary, registry, float(config["validation"]["simplicity_tolerance_auc"]))
+    nested_thresholds = {}
+    for name, predictions in result.predictions.groupby("model"):
+        participant_scores = predictions.groupby(["participant_id", "label"], as_index=False)["score"].mean()
+        nested_thresholds[name] = select_threshold(participant_scores["label"], participant_scores["score"])
+    locked_models = {}
+    for name, spec in registry.items():
+        locked_models[name] = fit_locked_model(
+            name,
+            spec,
+            X,
+            y,
+            metadata,
+            config,
+            baseline_dir / f"locked_{name}.joblib",
+            threshold=float(nested_thresholds[name]),
+        )
+    selection = {
+        "selected_model": selected,
+        "selection_metric": "roc_auc",
+        "simplicity_tolerance_auc": float(config["validation"]["simplicity_tolerance_auc"]),
+        "feature_set": feature_set,
+    }
+    _write_json(selection, baseline_dir / "selection.json")
+
+    explanations = sorted({selected, "logistic_regression"}) if include_shap else []
+    for name in explanations:
+        values, index_table = heldout_shap(
+            result.fitted_folds,
+            name,
+            X,
+            seed=int(config["project"]["seed"]),
+            y=y,
+        )
+        aggregated = _aggregate_repeated_shap(values, index_table)
+        np.savez_compressed(
+            baseline_dir / f"shap_internal_{name}.npz",
+            values=aggregated,
+            row_indices=np.sort(index_table["row_index"].unique()),
+            feature_names=np.asarray(columns),
+        )
+        importance = mean_absolute_importance(aggregated, columns)
+        importance.to_csv(baseline_dir / f"shap_importance_internal_{name}.csv", header=True)
+        internal_stability = foldwise_stability(values, index_table, config["validation"]["top_k"])
+        internal_stability.to_csv(baseline_dir / f"shap_internal_stability_{name}.csv", index=False)
+        plot_importance_heatmap(importance, baseline_dir / f"shap_heatmap_internal_{name}.png")
+        try:
+            plot_band_topomaps(importance, baseline_dir / f"shap_topomaps_internal_{name}.png")
+        except ValueError:
+            pass
+
+    selected_lock = locked_models[selected]
+    combat_predictions = combat_cross_validate_fixed(
+        registry[selected],
+        selected_lock["best_params"],
+        X,
+        y,
+        metadata,
+        config,
+    )
+    combat_aggregated = combat_predictions.groupby(["participant_id", "label"], as_index=False)["score"].mean()
+    combat_threshold = select_threshold(combat_aggregated["label"], combat_aggregated["score"])
+    combat_metrics = classification_metrics(combat_aggregated["label"], combat_aggregated["score"], combat_threshold)
+    combat_predictions.to_parquet(baseline_dir / "combat_oof_predictions.parquet", index=False)
+    shift = {
+        "before_combat_auc": acquisition_shift_auc(X, metadata["acquisition"], int(config["project"]["seed"])),
+        "after_combat_auc": acquisition_shift_auc_after_combat(X, metadata, int(config["project"]["seed"])),
+        "combat_cv_metrics": combat_metrics,
+    }
+    _write_json(shift, baseline_dir / "combat_sensitivity.json")
+
+    if include_ablations:
+        ablation_rows = []
+        log_columns = _feature_columns(development, "log_absolute")
+        for label, ablation_columns in [("log_absolute", log_columns)] + [
+            (f"without_{band}", [column for column in columns if f"__{band}__" not in column])
+            for band in config["preprocessing"]["bands"]
+        ]:
+            ablation = nested_cv_evaluate(
+                development[ablation_columns],
+                y,
+                metadata,
+                {selected: registry[selected]},
+                config,
+                [selected],
+            )
+            row = ablation.summary.iloc[0].to_dict()
+            row["ablation"] = label
+            ablation_rows.append(row)
+        pd.DataFrame(ablation_rows).to_csv(baseline_dir / "ablation_summary.csv", index=False)
+
+        demographic_spec = ModelSpec("age_sex", demographic_pipeline(int(config["project"]["seed"])), {}, 1)
+        demographics = development[["age", "sex"]]
+        demographic_result = nested_cv_evaluate(demographics, y, metadata, {"age_sex": demographic_spec}, config)
+        combined = pd.concat([X, development[["age", "sex"]]], axis=1)
+        combined_spec = ModelSpec(
+            "eeg_age_sex",
+            eeg_demographic_pipeline(columns, int(config["project"]["seed"])),
+            {"model__C": list(config["models"]["logistic_regression"]["C"])},
+            1,
+        )
+        combined_result = nested_cv_evaluate(combined, y, metadata, {"eeg_age_sex": combined_spec}, config)
+        confounds = pd.concat(
+            [
+                result.summary.loc[result.summary["model"] == "logistic_regression"].assign(input="eeg_only"),
+                demographic_result.summary.assign(input="age_sex_only"),
+                combined_result.summary.assign(input="eeg_plus_age_sex"),
+            ],
+            ignore_index=True,
+        )
+        confounds.to_csv(baseline_dir / "confound_sensitivity.csv", index=False)
+    return {"selected_model": selected, "summary": result.summary, "baseline_dir": baseline_dir}
+
+
+def run_external_validation(
+    config: Mapping[str, Any],
+    paths: ProjectPaths,
+    *,
+    feature_set: str = "relative",
+) -> dict[str, Any]:
+    table = pd.read_parquet(paths.processed / "features_subject.parquet")
+    _require_processed_coverage(table, config, ["development", "external"])
+    development = table.loc[(table["cohort"] == "ds003944") & table["qc_pass"].astype(bool)].reset_index(drop=True)
+    external = table.loc[(table["cohort"] == "ds003947") & table["qc_pass"].astype(bool)].reset_index(drop=True)
+    columns = _feature_columns(development, feature_set)
+    if columns != _feature_columns(external, feature_set):
+        raise ValueError("Development and external feature schemas differ")
+    dev_X, dev_y = development[columns], development["label"].astype(int)
+    ext_X, ext_y = external[columns], external["label"].astype(int)
+    metadata_columns = [column for column in ("participant_id", "cohort", "acquisition", "age", "sex", "medication_cpz") if column in table]
+    dev_meta, ext_meta = development[metadata_columns], external[metadata_columns]
+    baseline_dir = paths.results / "baseline" / feature_set
+    external_dir = paths.results / "external" / feature_set
+    external_dir.mkdir(parents=True, exist_ok=True)
+    completion_path = external_dir / "evaluation_complete.json"
+    if completion_path.exists():
+        completion = json.loads(completion_path.read_text(encoding="utf-8"))
+        if completion.get("config_hash") != config_hash(config):
+            raise RuntimeError("External results exist for a different configuration; increment feature_version")
+        return {
+            "selected_model": completion["selected_model"],
+            "metrics": pd.read_csv(external_dir / "metrics.csv"),
+            "external_dir": external_dir,
+            "status": "already_complete",
+        }
+    selection_path = baseline_dir / "selection.json"
+    if not selection_path.exists():
+        raise RuntimeError("External evaluation requires a completed and locked baseline run")
+    selection = json.loads(selection_path.read_text(encoding="utf-8"))
+    selected = selection["selected_model"]
+    registry = build_model_registry(config)
+    missing_locks = [name for name in registry if not (baseline_dir / f"locked_{name}.joblib").exists()]
+    if missing_locks:
+        raise RuntimeError(f"External evaluation requires locked model artifacts: {missing_locks}")
+    _write_result_metadata(config, external_dir, feature_set, columns)
+    all_predictions = []
+    metric_rows = []
+    confidence_frames = []
+    bootstrap_frames = []
+    locked_models = {}
+    for name in registry:
+        locked = joblib.load(baseline_dir / f"locked_{name}.joblib")
+        locked_models[name] = locked
+        metrics, predictions = evaluate_external(locked, ext_X, ext_y, ext_meta)
+        metric_rows.append({"model": name, **metrics})
+        predictions["model"] = name
+        all_predictions.append(predictions)
+        bootstrap = stratified_bootstrap_metrics(
+            predictions["label"],
+            predictions["score"],
+            float(locked["threshold"]),
+            int(config["validation"]["bootstrap_resamples"]),
+            int(config["project"]["seed"]),
+        )
+        bootstrap["model"] = name
+        bootstrap_frames.append(bootstrap)
+        metric_samples = bootstrap.drop(columns=["bootstrap_draw", "model"])
+        ci = pd.DataFrame(
+            {
+                "estimate": classification_metrics(
+                    predictions["label"], predictions["score"], float(locked["threshold"])
+                ),
+                "lower": metric_samples.quantile(0.025),
+                "upper": metric_samples.quantile(0.975),
+            }
+        ).reset_index(names="metric")
+        ci["model"] = name
+        confidence_frames.append(ci)
+    prediction_table = pd.concat(all_predictions, ignore_index=True)
+    metrics_table = pd.DataFrame(metric_rows)
+    prediction_table.to_parquet(external_dir / "predictions.parquet", index=False)
+    metrics_table.to_csv(external_dir / "metrics.csv", index=False)
+    pd.concat(confidence_frames, ignore_index=True).to_csv(external_dir / "confidence_intervals.csv", index=False)
+    pd.concat(bootstrap_frames, ignore_index=True).to_parquet(external_dir / "bootstrap_samples.parquet", index=False)
+
+    selected_predictions = prediction_table.loc[prediction_table["model"] == selected].sort_values("participant_id")
+    comparisons = []
+    for name in registry:
+        if name == selected:
+            continue
+        other = prediction_table.loc[prediction_table["model"] == name].sort_values("participant_id")
+        for metric in ("roc_auc", "balanced_accuracy"):
+            comparison = paired_bootstrap_difference(
+                selected_predictions["label"],
+                selected_predictions["score"],
+                other["score"],
+                int(config["validation"]["bootstrap_resamples"]),
+                int(config["project"]["seed"]),
+                metric=metric,
+                threshold_a=float(locked_models[selected]["threshold"]),
+                threshold_b=float(locked_models[name]["threshold"]),
+            )
+            comparisons.append({"selected": selected, "comparison": name, **comparison})
+    comparison_table = pd.DataFrame(comparisons)
+    if not comparison_table.empty:
+        comparison_table["p_holm"] = holm_adjust(comparison_table["p_two_sided"])
+        comparison_table.to_csv(external_dir / "paired_model_comparisons.csv", index=False)
+    permutation = permutation_auc_test(
+        selected_predictions["label"],
+        selected_predictions["score"],
+        int(config["validation"]["permutation_resamples"]),
+        int(config["project"]["seed"]),
+    )
+    _write_json(permutation, external_dir / "permutation_test.json")
+
+    selected_lock = locked_models[selected]
+    combat_summary = json.loads((baseline_dir / "combat_sensitivity.json").read_text(encoding="utf-8"))
+    combat_threshold = float(combat_summary["combat_cv_metrics"]["threshold"])
+    combat_metrics, combat_predictions, _, _ = combat_external_sensitivity(
+        registry[selected],
+        selected_lock["best_params"],
+        dev_X,
+        dev_y,
+        dev_meta,
+        ext_X,
+        ext_y,
+        ext_meta,
+        combat_threshold,
+    )
+    combat_predictions.to_parquet(external_dir / "combat_predictions.parquet", index=False)
+    _write_json(combat_metrics, external_dir / "combat_metrics.json")
+
+    for name in sorted({selected, "logistic_regression"}):
+        locked = locked_models[name]
+        external_shap = compute_shap_values(
+            locked["estimator"],
+            ext_X,
+            dev_X,
+            seed=int(config["project"]["seed"]),
+            background_labels=dev_y,
+        )
+        np.savez_compressed(
+            external_dir / f"shap_external_{name}.npz",
+            values=external_shap,
+            feature_names=np.asarray(columns),
+        )
+        external_importance = mean_absolute_importance(external_shap, columns)
+        external_importance.to_csv(external_dir / f"shap_importance_external_{name}.csv", header=True)
+        plot_importance_heatmap(external_importance, external_dir / f"shap_heatmap_external_{name}.png")
+        internal_file = baseline_dir / f"shap_internal_{name}.npz"
+        if internal_file.exists():
+            with np.load(internal_file, allow_pickle=False) as internal:
+                internal_shap = internal["values"]
+            stability = feature_stability(
+                np.mean(np.abs(internal_shap), axis=0),
+                np.mean(np.abs(external_shap), axis=0),
+                config["validation"]["top_k"],
+            )
+            bootstrap = bootstrap_stability(
+                internal_shap,
+                external_shap,
+                config["validation"]["top_k"],
+                int(config["validation"]["bootstrap_resamples"]),
+                int(config["project"]["seed"]),
+            )
+            stability["bootstrap_intervals"] = {
+                column: [float(bootstrap[column].quantile(0.025)), float(bootstrap[column].quantile(0.975))]
+                for column in bootstrap
+            }
+            _write_json(stability, external_dir / f"feature_stability_{name}.json")
+
+    medication = external.loc[(external["label"] == 1) & external["medication_cpz"].notna()].copy()
+    if len(medication) >= 3:
+        score_map = selected_predictions.set_index("participant_id")["score"]
+        medication["score"] = medication["participant_id"].map(score_map)
+        rho, p_value = spearmanr(medication["medication_cpz"], medication["score"], nan_policy="omit")
+        _write_json(
+            {"n": len(medication), "spearman_rho": float(rho), "p_value": float(p_value)},
+            external_dir / "medication_score_association.json",
+        )
+    _write_json(
+        {"config_hash": config_hash(config), "selected_model": selected, "status": "complete"},
+        completion_path,
+    )
+    return {"selected_model": selected, "metrics": metrics_table, "external_dir": external_dir, "status": "complete"}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default="configs/base.yaml")
+    parser.add_argument("--root", default=None, help="Override the configured Google Drive root")
+    subcommands = parser.add_subparsers(dest="command", required=True)
+    manifest = subcommands.add_parser("manifest")
+    manifest.add_argument("--download", action="store_true")
+    preprocess = subcommands.add_parser("preprocess")
+    preprocess.add_argument("--limit", type=int, default=None)
+    preprocess.add_argument("--force", action="store_true")
+    baseline = subcommands.add_parser("baseline")
+    baseline.add_argument("--feature-set", choices=["relative", "log_absolute"], default="relative")
+    baseline.add_argument("--skip-shap", action="store_true")
+    baseline.add_argument("--skip-ablations", action="store_true")
+    external = subcommands.add_parser("external")
+    external.add_argument("--feature-set", choices=["relative", "log_absolute"], default="relative")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    config = load_config(args.config)
+    seed_everything(int(config["project"]["seed"]))
+    paths = ProjectPaths.from_config(config, args.root).create()
+    if args.command == "manifest":
+        _, validation = prepare_manifest(config, paths, download=args.download)
+        print(json.dumps(validation, indent=2))
+    elif args.command == "preprocess":
+        _, report = run_preprocessing(config, paths, limit=args.limit, force=args.force)
+        print(report.to_string(index=False))
+    elif args.command == "baseline":
+        output = run_baselines(
+            config,
+            paths,
+            feature_set=args.feature_set,
+            include_shap=not args.skip_shap,
+            include_ablations=not args.skip_ablations,
+        )
+        print(output["summary"].to_string(index=False))
+        print(f"Selected model: {output['selected_model']}")
+    elif args.command == "external":
+        output = run_external_validation(config, paths, feature_set=args.feature_set)
+        print(output["metrics"].to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()

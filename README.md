@@ -1,2 +1,86 @@
-# bme-pyschosis-eeg
-Cross-cohort spatiotemporal EEG graph learning for first-episode psychosis
+# Cross-cohort EEG baselines for first-episode psychosis
+
+This repository contains a Colab-oriented, leakage-safe baseline pipeline for
+OpenNeuro datasets `ds003944` and `ds003947`. It downloads persistent raw data
+to Google Drive, validates and preprocesses BrainVision EEG, extracts compact
+electrode-by-band spectral features, and evaluates classical models internally
+and on a frozen external cohort.
+
+The current milestone intentionally excludes GRU, GNN, and GNN+GRU models.
+
+## Workflow
+
+Run the notebooks in order:
+
+1. `notebooks/BME_data_validity.ipynb`
+2. `notebooks/BME_preprocessing.ipynb`
+3. `notebooks/BME_baseline.ipynb`
+4. `notebooks/BME_external_validation.ipynb`
+
+The two GNN notebooks are placeholders for a later milestone.
+
+In Colab, mount Google Drive and set `project.drive_root` in
+`configs/base.yaml` if the default path is unsuitable. The default layout is:
+
+```text
+MyDrive/bme-psychosis-eeg/
+  raw/          # immutable NEMAR/OpenNeuro BIDS datasets
+  processed/v1/ # per-subject spectral artifacts and manifests
+  results/v1/   # models, predictions, statistics and figures
+  cache/
+```
+
+Install the Python requirements with `pip install -r requirements.txt` and the
+resumable NEMAR downloader with `npm install -g nemar-cli`. Raw EEG, arrays,
+models, and outputs are ignored by Git.
+
+In a fresh Colab runtime, clone the code only; the large datasets remain in
+Drive and are reused across sessions:
+
+```bash
+git clone https://github.com/RavinduK24/bme-psychosis-eeg.git /content/bme-psychosis-eeg
+cd /content/bme-psychosis-eeg
+pip install -r requirements.txt
+```
+
+## Design rules
+
+- A participant is the independent sample; windows never cross folds.
+- `ds003944` is the development cohort and `ds003947` is evaluated only after
+  model selection and threshold locking.
+- Imputation, scaling, ComBat, and model fitting occur on training folds only.
+- All thresholds and model grids are versioned in `configs/base.yaml`.
+- QC exclusions never use diagnosis or model performance.
+
+## Why the pipeline is structured this way
+
+- Five-second windows retain a reusable temporal representation, but baseline
+  models average them so every participant contributes exactly one independent
+  sample.
+- Relative band power is primary because it is less sensitive to recording
+  gain; log absolute power remains a prespecified sensitivity analysis.
+- Repeated nested CV separates hyperparameter selection from evaluation. The
+  final decision threshold is derived from repeated development-cohort
+  out-of-fold predictions and is stored with the locked model.
+- ComBat uses acquisition batch—not diagnosis—and is fitted after train-only
+  imputation in every fold. It is a sensitivity analysis rather than the main
+  result.
+- `ds003947` is sealed until model selection is complete. A completed external
+  run writes a marker and subsequent calls return the saved metrics instead of
+  evaluating it again.
+- SHAP is calculated only for held-out participants. Spearman correlation
+  measures full rank stability, while top-10/top-20 Jaccard uses the true
+  intersection-over-union definition.
+
+The reusable implementation lives in `src/`; notebooks only explain and
+orchestrate it. Result directories contain predictions, bootstrap draws,
+statistics, SHAP arrays/rankings, plots, locked models, and the configuration
+hash needed to identify the exact run.
+
+## Local verification
+
+The unit tests use synthetic arrays and do not require the EEG downloads:
+
+```bash
+pytest -q
+```

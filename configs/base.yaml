@@ -1,1 +1,87 @@
-# Base project configuration.
+project:
+  name: bme-psychosis-eeg
+  seed: 2026
+  feature_version: v1
+  drive_root: /content/drive/MyDrive/bme-psychosis-eeg
+
+datasets:
+  development:
+    openneuro_id: ds003944
+    openneuro_version: 1.0.1
+    nemar_id: on003944
+    nemar_version: 1.0.0
+    expected_subjects: 82
+    expected_labels: {Psychosis: 50, Control: 32}
+  external:
+    openneuro_id: ds003947
+    openneuro_version: 1.0.1
+    nemar_id: on003947
+    nemar_version: 1.0.0
+    expected_subjects: 61
+    expected_labels: {Psychosis: 31, Control: 30}
+  acquisition_2_in_development:
+    - sub-2140A
+    - sub-2170A
+    - sub-2174A
+    - sub-2176A
+    - sub-2177A
+    - sub-2184A
+    - sub-2193A
+    - sub-2214A
+    - sub-2217A
+    - sub-2221A
+
+preprocessing:
+  l_freq: 1.0
+  h_freq: 45.0
+  target_sfreq: 250.0
+  edge_crop_seconds: 2.0
+  window_seconds: 5.0
+  flat_range_uv: 1.0
+  bad_log_power_z: 5.0
+  low_correlation_threshold: 0.4
+  max_bad_channel_fraction: 0.2
+  ica_variance_fraction: 0.99
+  ica_max_components: 30
+  ica_max_excluded_components: 3
+  ica_score_threshold: 3.0
+  epoch_peak_to_peak_uv: 300.0
+  epoch_flat_std_uv: 0.5
+  epoch_rms_z: 5.0
+  min_valid_windows: 30
+  min_valid_fraction: 0.5
+  welch_segment_seconds: 2.0
+  welch_overlap_fraction: 0.5
+  bands:
+    delta: [1.0, 4.0]
+    theta: [4.0, 8.0]
+    alpha: [8.0, 13.0]
+    beta: [13.0, 30.0]
+
+validation:
+  outer_folds: 4
+  outer_repeats: 5
+  inner_folds: 3
+  bootstrap_resamples: 2000
+  permutation_resamples: 10000
+  simplicity_tolerance_auc: 0.02
+  top_k: [10, 20]
+
+models:
+  logistic_regression:
+    C: [0.01, 0.1, 1.0, 10.0]
+  linear_svm:
+    C: [0.01, 0.1, 1.0, 10.0]
+  rbf_svm:
+    C: [0.1, 1.0, 10.0]
+    gamma: [scale, 0.01, 0.001]
+  random_forest:
+    n_estimators: [500]
+    max_depth: [3, 5, null]
+    min_samples_leaf: [2, 5]
+  xgboost:
+    n_estimators: [100, 300]
+    max_depth: [2, 3]
+    learning_rate: [0.03, 0.1]
+    subsample: 0.8
+    colsample_bytree: 0.8
