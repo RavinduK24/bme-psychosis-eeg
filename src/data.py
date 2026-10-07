@@ -55,9 +55,9 @@ def run_nemar_download(
             # first download. Continue below so git-annex resumes its content.
             if not (target / ".git").exists():
                 raise
-    if version:
-        tag = version if str(version).startswith("v") else f"v{version}"
-        subprocess.run(["git", "checkout", "--detach", tag], cwd=target, check=True)
+    # `nemar dataset download` creates the published-version checkout. Avoid a
+    # second `git checkout` here: Google Drive's mounted filesystem can reject
+    # git-annex worktree rewrites even though the existing checkout is valid.
     subprocess.run([executable, "dataset", "get", "."], cwd=target, check=True)
     return target
 
