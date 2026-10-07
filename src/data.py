@@ -40,25 +40,25 @@ def run_nemar_download(
     root = Path(raw_root)
     root.mkdir(parents=True, exist_ok=True)
     target = root / nemar_id
-    if target.exists() and not (target / ".git").exists():
-        raise RuntimeError(
-            f"{target} exists but is not a resumable Git checkout; rename it before retrying"
+    command = [executable, "dataset", "download", nemar_id]
+    if target.exists():
+        # A failed first download can leave Git metadata before git-annex is
+        # initialized. `dataset get` cannot recover that state; the CLI's
+        # supported recovery path is `dataset download <id> --resume` from the
+        # parent directory.
+        command.append("--resume")
+    if subjects:
+        command.extend(["--subjects", ",".join(subjects)])
+    try:
+        subprocess.run(command, cwd=root, check=True)
+    except subprocess.CalledProcessError:
+        if "--resume" in command or not target.exists():
+            raise
+        subprocess.run(
+            [executable, "dataset", "download", nemar_id, "--resume"],
+            cwd=root,
+            check=True,
         )
-    if not target.exists():
-        command = [executable, "dataset", "download", nemar_id]
-        if subjects:
-            command.extend(["--subjects", ",".join(subjects)])
-        try:
-            subprocess.run(command, cwd=root, check=True)
-        except subprocess.CalledProcessError:
-            # NEMAR can leave a valid DataLad checkout after an interrupted
-            # first download. Continue below so git-annex resumes its content.
-            if not (target / ".git").exists():
-                raise
-    # `nemar dataset download` creates the published-version checkout. Avoid a
-    # second `git checkout` here: Google Drive's mounted filesystem can reject
-    # git-annex worktree rewrites even though the existing checkout is valid.
-    subprocess.run([executable, "dataset", "get", "."], cwd=target, check=True)
     return target
 
 
