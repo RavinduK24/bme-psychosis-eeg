@@ -43,6 +43,16 @@ cd /content/bme-psychosis-eeg
 pip install -r requirements.txt
 ```
 
+If this GitHub repository is private, create a fine-grained GitHub token with
+read-only access to this repository and add it in Colab under **Secrets** as
+`GITHUB_TOKEN`. The notebooks pass it to Git only for the clone process and do
+not write it into the repository URL or Git configuration. Public repositories
+do not need this secret.
+
+The data-validity notebook also installs DataLad, git-annex, and Bun before the
+NEMAR CLI. These are required by current NEMAR releases; npm alone is not
+sufficient.
+
 ## Design rules
 
 - A participant is the independent sample; windows never cross folds.
