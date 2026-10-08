@@ -229,7 +229,7 @@ def _read_sidecar(vhdr_path: Path) -> tuple[dict[str, Any], pd.DataFrame]:
 
 
 def _brainvision_companions(vhdr_path: Path | None) -> tuple[Path | None, Path | None]:
-    """Resolve DataFile and MarkerFile entries without loading EEG samples."""
+    """Resolve required data and optional marker files without loading samples."""
     if vhdr_path is None or not vhdr_path.exists():
         return None, None
     entries: dict[str, str] = {}
@@ -242,7 +242,17 @@ def _brainvision_companions(vhdr_path: Path | None) -> tuple[Path | None, Path |
     except OSError:
         return None, None
     data_path = vhdr_path.parent / entries.get("DataFile", vhdr_path.with_suffix(".eeg").name)
-    marker_path = vhdr_path.parent / entries.get("MarkerFile", vhdr_path.with_suffix(".vmrk").name)
+    marker_name = entries.get("MarkerFile")
+    if marker_name:
+        # A marker explicitly declared by the header is part of the recording
+        # contract and must exist for the download to be considered complete.
+        marker_path = vhdr_path.parent / marker_name
+    else:
+        # MarkerFile is optional in BrainVision. MNE reads these NEMAR releases
+        # without annotations because their headers omit it and no .vmrk files
+        # are present in either pinned dataset manifest.
+        sibling = vhdr_path.with_suffix(".vmrk")
+        marker_path = sibling if sibling.exists() else None
     return data_path, marker_path
 
 
@@ -306,6 +316,10 @@ def build_manifest(raw_root: str | Path, config: Mapping[str, Any]) -> pd.DataFr
                         eeg_channels.append(name)
             diagnosis = str(record["type"])
             batch = "acquisition_2" if role == "external" or subject_id in acquisition_2 else "acquisition_1"
+            header_available = bool(vhdr and vhdr.exists())
+            data_available = bool(eeg_file and eeg_file.exists())
+            marker_available = bool(vmrk_file is None or vmrk_file.exists())
+            recording_complete = header_available and data_available and marker_available
             rows.append(
                 {
                     "participant_id": subject_id,
@@ -325,12 +339,8 @@ def build_manifest(raw_root: str | Path, config: Mapping[str, Any]) -> pd.DataFr
                     "vhdr_path": str(vhdr) if vhdr else "",
                     "eeg_path": str(eeg_file) if eeg_file else "",
                     "vmrk_path": str(vmrk_file) if vmrk_file else "",
-                    "download_complete": bool(
-                        vhdr and vhdr.exists() and eeg_file and eeg_file.exists() and vmrk_file and vmrk_file.exists()
-                    ),
-                    "download_status": "complete"
-                    if vhdr and vhdr.exists() and eeg_file and eeg_file.exists() and vmrk_file and vmrk_file.exists()
-                    else "incomplete",
+                    "download_complete": recording_complete,
+                    "download_status": "complete" if recording_complete else "incomplete",
                     "sampling_frequency": sidecar.get("SamplingFrequency", np.nan),
                     "duration_seconds": sidecar.get("RecordingDuration", np.nan),
                     "reference": sidecar.get("EEGReference", ""),
@@ -363,8 +373,13 @@ def validate_manifest(manifest: pd.DataFrame, config: Mapping[str, Any], require
         for label, count in expected["expected_labels"].items():
             if int(counts.get(label, 0)) != int(count):
                 problems.append(f"{role}: expected {count} {label}, found {counts.get(label, 0)}")
-        if require_downloads and not bool(part["download_complete"].all()):
-            problems.append(f"{role}: one or more BrainVision headers are missing")
+        incomplete = part.loc[~part["download_complete"].astype(bool), "participant_id"].astype(str).tolist()
+        summary["cohorts"][role]["incomplete_subjects"] = incomplete
+        if require_downloads and incomplete:
+            problems.append(
+                f"{role}: {len(incomplete)} incomplete BrainVision recording(s): "
+                + ", ".join(incomplete)
+            )
     dev = set(manifest.loc[manifest["role"] == "development", "participant_id"])
     ext = set(manifest.loc[manifest["role"] == "external", "participant_id"])
     overlap = sorted(dev & ext)

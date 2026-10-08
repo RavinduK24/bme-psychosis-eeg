@@ -8,6 +8,7 @@ import pytest
 import src.data as data_module
 from src.config import ProjectPaths, config_hash, load_config
 from src.data import (
+    _brainvision_companions,
     _file_checksum,
     build_manifest,
     common_eeg_channels,
@@ -18,17 +19,19 @@ from src.data import (
 from src.features import artifact_is_current
 
 
-def _write_subject(root: Path, subject: str, task: str = "rest") -> None:
+def _write_subject(root: Path, subject: str, task: str = "rest", include_marker: bool = True) -> None:
     eeg = root / subject / "eeg"
     eeg.mkdir(parents=True)
     stem = f"{subject}_task-{task}_eeg"
+    marker_line = f"MarkerFile={stem}.vmrk\n" if include_marker else ""
     (eeg / f"{stem}.vhdr").write_text(
         "Brain Vision Data Exchange Header File Version 1.0\n"
-        f"DataFile={stem}.eeg\nMarkerFile={stem}.vmrk\n",
+        f"DataFile={stem}.eeg\n{marker_line}",
         encoding="utf-8",
     )
     (eeg / f"{stem}.eeg").write_bytes(b"synthetic")
-    (eeg / f"{stem}.vmrk").write_text("Brain Vision Data Exchange Marker File", encoding="utf-8")
+    if include_marker:
+        (eeg / f"{stem}.vmrk").write_text("Brain Vision Data Exchange Marker File", encoding="utf-8")
     (eeg / f"{stem}.json").write_text(
         json.dumps({"SamplingFrequency": 1000, "RecordingDuration": 300, "EEGReference": "TP9"}),
         encoding="utf-8",
@@ -63,8 +66,8 @@ def test_manifest_validation_and_common_channels(tmp_path):
         pd.DataFrame(subjects, columns=["participant_id", "type"]).assign(age=20, gender="F").to_csv(
             dataset / "participants.tsv", sep="\t", index=False
         )
-        for subject, _ in subjects:
-            _write_subject(dataset, subject)
+        for index, (subject, _) in enumerate(subjects):
+            _write_subject(dataset, subject, include_marker=index != 0)
     manifest = build_manifest(tmp_path, config)
     report = validate_manifest(manifest, config)
     assert report["ok"]
@@ -102,6 +105,29 @@ def test_nemar_manifest_checksum_algorithms(tmp_path):
     payload.write_bytes(b"hello world\n")
     assert _file_checksum(payload, "md5") == "6f5902ac237024bdd0c176cb93063dc4"
     assert _file_checksum(payload, "git") == "3b18e512dba79e4c8300dd08aeb37f8e728b8dad"
+
+
+def test_brainvision_marker_is_optional_but_declared_marker_is_required(tmp_path):
+    header = tmp_path / "sub-001_task-rest_eeg.vhdr"
+    data_file = tmp_path / "sub-001_task-rest_eeg.eeg"
+    data_file.write_bytes(b"synthetic")
+    header.write_text(
+        "Brain Vision Data Exchange Header File Version 1.0\n"
+        f"DataFile={data_file.name}\n",
+        encoding="utf-8",
+    )
+    resolved_data, resolved_marker = _brainvision_companions(header)
+    assert resolved_data == data_file
+    assert resolved_marker is None
+
+    header.write_text(
+        "Brain Vision Data Exchange Header File Version 1.0\n"
+        f"DataFile={data_file.name}\nMarkerFile=missing.vmrk\n",
+        encoding="utf-8",
+    )
+    _, resolved_marker = _brainvision_companions(header)
+    assert resolved_marker == tmp_path / "missing.vmrk"
+    assert not resolved_marker.exists()
 
 
 def test_http_manifest_download_is_verified_and_resumable(tmp_path, monkeypatch):
