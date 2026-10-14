@@ -15,7 +15,13 @@ from scipy.signal import welch
 
 from .config import config_hash
 from .data import canonical_channel_name
-from .features import artifact_is_current, extract_bandpower
+from .features import (
+    ENTROPY_FEATURE_NAMES,
+    STATISTICAL_FEATURE_NAMES,
+    artifact_is_current,
+    extract_bandpower,
+    extract_entropy_and_statistics,
+)
 
 
 def _robust_z(values: np.ndarray) -> np.ndarray:
@@ -107,8 +113,12 @@ def _failure_payload(
     return {
         "x_log_absolute": np.empty(shape, dtype=np.float32),
         "x_relative": np.empty(shape, dtype=np.float32),
+        "x_entropy": np.empty((0, len(channels), len(ENTROPY_FEATURE_NAMES)), dtype=np.float32),
+        "x_statistical": np.empty((0, len(channels), len(STATISTICAL_FEATURE_NAMES)), dtype=np.float32),
         "channels": np.asarray(channels),
         "bands": np.asarray(bands),
+        "entropy_names": np.asarray(ENTROPY_FEATURE_NAMES),
+        "statistical_names": np.asarray(STATISTICAL_FEATURE_NAMES),
         "valid_window_indices": np.empty(0, dtype=np.int32),
         "qc_pass": np.asarray(False),
         "exclusion_reason": np.asarray(reason),
@@ -116,6 +126,8 @@ def _failure_payload(
         "n_valid_windows": np.asarray(0),
         "bad_channels": np.asarray([], dtype=str),
         "ica_excluded": np.asarray([], dtype=np.int32),
+        "ica_labels": np.asarray([], dtype=str),
+        "ica_probabilities": np.asarray([], dtype=np.float32),
         "config_hash": np.asarray(cfg_hash),
     }
 
@@ -130,6 +142,7 @@ def preprocess_subject(
 ) -> dict[str, Any]:
     """Preprocess one BrainVision recording and save a resumable artifact."""
     import mne
+    from mne_icalabel import label_components
     from mne.preprocessing import ICA
 
     settings = config["preprocessing"]
@@ -141,7 +154,10 @@ def preprocess_subject(
                 "status": "skipped",
                 "qc_pass": bool(data["qc_pass"].item()),
                 "exclusion_reason": str(data["exclusion_reason"].item()),
+                "n_total_windows": int(data["n_total_windows"].item()),
                 "n_valid_windows": int(data["n_valid_windows"].item()),
+                "n_bad_channels": len(data["bad_channels"]),
+                "n_ica_excluded": len(data["ica_excluded"]),
                 "artifact_path": str(destination),
             }
 
@@ -175,7 +191,10 @@ def preprocess_subject(
             return {"status": "failed", "qc_pass": False, "exclusion_reason": reason, "artifact_path": str(destination)}
         raw.pick(list(common_channels) + auxiliary)
         raw.load_data()
-        raw.set_montage("standard_1005", match_case=False, on_missing="warn")
+        raw.set_montage(str(settings["montage"]), match_case=False, on_missing="warn")
+        notch_frequency = float(settings["notch_frequency"])
+        if notch_frequency < raw.info["sfreq"] / 2.0:
+            raw.notch_filter([notch_frequency], picks="eeg", phase="zero")
         raw.filter(float(settings["l_freq"]), float(settings["h_freq"]), picks="eeg", phase="zero")
         raw.resample(float(settings["target_sfreq"]))
 
@@ -192,34 +211,43 @@ def preprocess_subject(
         if bad_channels:
             raw.interpolate_bads(reset_bads=True)
 
-        ica_excluded: list[int] = []
-        if auxiliary:
-            n_components = _ica_component_count(
-                raw.get_data(picks=list(common_channels)),
-                float(settings["ica_variance_fraction"]),
-                int(settings["ica_max_components"]),
-            )
-            ica = ICA(n_components=n_components, random_state=int(config["project"]["seed"]), max_iter="auto")
-            ica.fit(raw, picks=list(common_channels), decim=2, verbose="ERROR")
-            scored: dict[int, float] = {}
-            for channel in auxiliary:
-                channel_type = raw.get_channel_types(picks=[channel])[0]
-                try:
-                    if channel_type == "eog":
-                        indices, scores = ica.find_bads_eog(raw, ch_name=channel, threshold=float(settings["ica_score_threshold"]), verbose="ERROR")
-                    else:
-                        indices, scores = ica.find_bads_ecg(raw, ch_name=channel, threshold=float(settings["ica_score_threshold"]), method="correlation", verbose="ERROR")
-                    for index in indices:
-                        scored[index] = max(scored.get(index, 0.0), abs(float(scores[index])))
-                except (RuntimeError, ValueError):
-                    continue
-            limit = int(settings["ica_max_excluded_components"])
-            ica_excluded = [index for index, _ in sorted(scored.items(), key=lambda item: item[1], reverse=True)[:limit]]
-            if ica_excluded:
-                ica.exclude = ica_excluded
-                ica.apply(raw, verbose="ERROR")
-
+        # ICLabel is designed for common-average referenced data and extended
+        # Infomax ICA. The reference remains in place after artifact removal.
         raw.set_eeg_reference("average", projection=False, verbose="ERROR")
+        ica_excluded: list[int] = []
+        n_components = _ica_component_count(
+            raw.get_data(picks=list(common_channels)),
+            float(settings["ica_variance_fraction"]),
+            int(settings["ica_max_components"]),
+        )
+        ica = ICA(
+            n_components=n_components,
+            method="infomax",
+            fit_params={"extended": True},
+            random_state=int(config["project"]["seed"]),
+            max_iter="auto",
+        )
+        fit_raw = raw.copy()
+        fit_seconds = float(settings["ica_fit_max_seconds"])
+        if fit_raw.times[-1] > fit_seconds:
+            fit_raw.crop(tmin=0.0, tmax=fit_seconds, include_tmax=False)
+        ica.fit(fit_raw, picks=list(common_channels), decim=2, verbose="ERROR")
+        component_labels = label_components(raw, ica, method="iclabel")
+        ica_labels = [str(label) for label in component_labels["labels"]]
+        ica_probabilities = np.asarray(component_labels["y_pred_proba"], dtype=float)
+        rejected_labels = set(settings["iclabel_exclude_labels"])
+        threshold = float(settings["iclabel_probability_threshold"])
+        candidates = [
+            (index, float(probability))
+            for index, (label, probability) in enumerate(zip(ica_labels, ica_probabilities))
+            if label in rejected_labels and float(probability) >= threshold
+        ]
+        limit = int(settings["ica_max_excluded_components"])
+        ica_excluded = [index for index, _ in sorted(candidates, key=lambda item: item[1], reverse=True)[:limit]]
+        if ica_excluded:
+            ica.exclude = ica_excluded
+            ica.apply(raw, verbose="ERROR")
+
         crop = float(settings["edge_crop_seconds"])
         if raw.times[-1] <= 2 * crop + float(settings["window_seconds"]):
             raise ValueError("recording_too_short_after_edge_crop")
@@ -248,17 +276,33 @@ def preprocess_subject(
                 settings["bands"],
                 float(settings["welch_segment_seconds"]),
                 float(settings["welch_overlap_fraction"]),
+                (float(settings["l_freq"]), float(settings["h_freq"])),
+            )
+            x_entropy, x_statistical, entropy_names, statistical_names = extract_entropy_and_statistics(
+                valid,
+                raw.info["sfreq"],
+                segment_seconds=float(settings["welch_segment_seconds"]),
+                overlap_fraction=float(settings["welch_overlap_fraction"]),
+                frequency_range=(float(settings["l_freq"]), float(settings["h_freq"])),
             )
         else:
             band_names = bands
             empty_shape = (0, len(common_channels), len(bands))
             x_log_absolute = np.empty(empty_shape, dtype=np.float32)
             x_relative = np.empty(empty_shape, dtype=np.float32)
+            entropy_names = list(ENTROPY_FEATURE_NAMES)
+            statistical_names = list(STATISTICAL_FEATURE_NAMES)
+            x_entropy = np.empty((0, len(common_channels), len(entropy_names)), dtype=np.float32)
+            x_statistical = np.empty((0, len(common_channels), len(statistical_names)), dtype=np.float32)
         payload = {
             "x_log_absolute": x_log_absolute,
             "x_relative": x_relative,
+            "x_entropy": x_entropy,
+            "x_statistical": x_statistical,
             "channels": np.asarray(common_channels),
             "bands": np.asarray(band_names),
+            "entropy_names": np.asarray(entropy_names),
+            "statistical_names": np.asarray(statistical_names),
             "valid_window_indices": np.flatnonzero(mask).astype(np.int32),
             "qc_pass": np.asarray(qc_pass),
             "exclusion_reason": np.asarray(reason),
@@ -266,6 +310,8 @@ def preprocess_subject(
             "n_valid_windows": np.asarray(len(valid)),
             "bad_channels": np.asarray(bad_channels),
             "ica_excluded": np.asarray(ica_excluded, dtype=np.int32),
+            "ica_labels": np.asarray(ica_labels),
+            "ica_probabilities": ica_probabilities.astype(np.float32),
             "peak_to_peak_uv": window_report["peak_to_peak_uv"].astype(np.float32),
             "epoch_rms_uv": window_report["rms_uv"].astype(np.float32),
             "config_hash": np.asarray(cfg_hash),
@@ -299,7 +345,11 @@ def preprocess_manifest(
     """Process a cohort incrementally; failures do not stop later subjects."""
     updated = manifest.copy()
     reports: list[dict[str, Any]] = []
-    selected_indices = list(updated.index[:limit] if limit is not None else updated.index)
+    selected_indices = (
+        representative_smoke_indices(updated, limit)
+        if limit is not None
+        else list(updated.index)
+    )
     root = Path(artifact_root)
     for index in selected_indices:
         record = updated.loc[index].to_dict()
@@ -323,6 +373,7 @@ def runtime_metadata(config: Mapping[str, Any]) -> dict[str, Any]:
     packages = {}
     for package in (
         "mne-bids",
+        "mne-icalabel",
         "neuroHarmonize",
         "scikit-learn",
         "shap",
@@ -343,3 +394,34 @@ def runtime_metadata(config: Mapping[str, Any]) -> dict[str, Any]:
         "scikit_learn": sklearn.__version__,
         "packages": packages,
     }
+
+
+def representative_smoke_indices(manifest: pd.DataFrame, limit: int) -> list[int]:
+    """Choose a label-blinded smoke sample across cohorts/acquisition formats."""
+    if limit <= 0:
+        return []
+    group_columns = [
+        column
+        for column in ("role", "acquisition", "sampling_frequency")
+        if column in manifest.columns
+    ]
+    if not group_columns:
+        return list(manifest.index[:limit])
+    groups = [
+        list(group.index)
+        for _, group in manifest.groupby(group_columns, dropna=False, sort=True)
+    ]
+    selected: list[int] = []
+    offset = 0
+    while len(selected) < min(limit, len(manifest)):
+        added = False
+        for indices in groups:
+            if offset < len(indices):
+                selected.append(indices[offset])
+                added = True
+                if len(selected) == min(limit, len(manifest)):
+                    break
+        if not added:
+            break
+        offset += 1
+    return selected

@@ -25,8 +25,8 @@ In Colab, mount Google Drive and set `project.drive_root` in
 ```text
 MyDrive/bme-psychosis-eeg/
   raw/          # immutable NEMAR/OpenNeuro BIDS datasets
-  processed/v1/ # per-subject spectral artifacts and manifests
-  results/v1/   # models, predictions, statistics and figures
+  processed/v2/ # proposal-aligned subject artifacts and manifests
+  results/v2/   # models, predictions, statistics and figures
   cache/
 ```
 
@@ -69,7 +69,12 @@ backend is recommended for Colab and Google Drive.
 
 - Five-second windows retain a reusable temporal representation, but baseline
   models average them so every participant contributes exactly one independent
-  sample.
+  sample. The proposal-aligned feature set combines relative band power,
+  normalized spectral entropy, and compact time-domain statistics.
+- Preprocessing applies a 60 Hz notch, 1-40 Hz bandpass, 250 Hz resampling,
+  automatic bad-channel interpolation, average reference, and deterministic
+  extended-Infomax ICA with ICLabel. The four-subject smoke test is selected
+  without diagnosis and covers the available acquisition formats.
 - Relative band power is primary because it is less sensitive to recording
   gain; log absolute power remains a prespecified sensitivity analysis.
 - Repeated nested CV separates hyperparameter selection from evaluation. The

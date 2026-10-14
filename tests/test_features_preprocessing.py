@@ -3,8 +3,13 @@ import pandas as pd
 import pytest
 
 from src.config import load_config
-from src.features import aggregate_subject_artifacts, extract_bandpower, feature_names
-from src.preprocessing import detect_bad_channels, valid_window_mask
+from src.features import (
+    aggregate_subject_artifacts,
+    extract_bandpower,
+    extract_entropy_and_statistics,
+    feature_names,
+)
+from src.preprocessing import detect_bad_channels, representative_smoke_indices, valid_window_mask
 
 
 def test_bandpower_shapes_and_alpha_dominance():
@@ -19,6 +24,19 @@ def test_bandpower_shapes_and_alpha_dominance():
     assert names == ["delta", "theta", "alpha", "beta"]
     assert np.all(relative[..., names.index("alpha")] > 0.95)
     assert len(feature_names(["Fz", "Cz"], names, "rel")) == 8
+
+
+def test_entropy_and_statistical_feature_contract():
+    sfreq = 250
+    time = np.arange(0, 5, 1 / sfreq)
+    windows = np.stack([np.stack([np.sin(2 * np.pi * 10 * time), np.cos(2 * np.pi * 6 * time)])])
+    entropy, statistics, entropy_names, statistical_names = extract_entropy_and_statistics(windows, sfreq)
+    assert entropy.shape == (1, 2, 1)
+    assert statistics.shape == (1, 2, 5)
+    assert entropy_names == ["spectral_entropy"]
+    assert statistical_names == ["variance_uv2", "rms_uv", "peak_to_peak_uv", "skewness", "kurtosis"]
+    assert np.isfinite(entropy).all() and np.isfinite(statistics).all()
+    assert np.all((entropy >= 0) & (entropy <= 1))
 
 
 def test_bad_channel_and_window_detection():
@@ -73,8 +91,12 @@ def test_artifact_aggregation_enforces_channel_order_and_finite_tensors(tmp_path
             path,
             x_relative=tensor,
             x_log_absolute=tensor,
+            x_entropy=np.full((3, 2, 1), value, dtype=np.float32),
+            x_statistical=np.full((3, 2, 5), value, dtype=np.float32),
             channels=np.asarray(channels),
             bands=np.asarray(["delta", "theta", "alpha", "beta"]),
+            entropy_names=np.asarray(["spectral_entropy"]),
+            statistical_names=np.asarray(["variance_uv2", "rms_uv", "peak_to_peak_uv", "skewness", "kurtosis"]),
             qc_pass=np.asarray(True),
             exclusion_reason=np.asarray(""),
             n_valid_windows=np.asarray(3),
@@ -84,7 +106,24 @@ def test_artifact_aggregation_enforces_channel_order_and_finite_tensors(tmp_path
     write(cohort / "sub-2.npz", ["Fz", "Cz"])
     table = aggregate_subject_artifacts(manifest, root, tmp_path / "features.parquet")
     assert len(table.filter(like="__rel").columns) == 8
+    assert len(table.filter(like="__entropy").columns) == 2
+    assert len(table.filter(like="__stat").columns) == 10
     assert np.isfinite(table.filter(regex="__(rel|logabs)$").to_numpy()).all()
     write(cohort / "sub-2.npz", ["Cz", "Fz"])
     with pytest.raises(ValueError, match="schema mismatch"):
         aggregate_subject_artifacts(manifest, root, tmp_path / "bad.parquet")
+
+
+def test_representative_smoke_indices_are_label_blinded_and_cover_formats():
+    manifest = pd.DataFrame(
+        {
+            "role": ["development", "development", "development", "external", "external"],
+            "acquisition": ["a1", "a1", "a2", "a2", "a2"],
+            "sampling_frequency": [1000, 1000, 1000, 1000, 3000],
+            "label": [0, 1, 1, 0, 1],
+        }
+    )
+    selected = representative_smoke_indices(manifest, 4)
+    observed = manifest.loc[selected, ["role", "acquisition", "sampling_frequency"]]
+    assert len(selected) == 4
+    assert len(observed.drop_duplicates()) == 4

@@ -16,6 +16,7 @@ import requests
 
 
 LABEL_MAP = {"Control": 0, "Psychosis": 1}
+HTTP_DOWNLOAD_MARKER_SCHEMA = 2
 
 
 def canonical_channel_name(name: str) -> str:
@@ -47,9 +48,15 @@ def _file_checksum(path: Path, algorithm: str) -> str:
 
 
 def _manifest_entry_is_valid(path: Path, entry: Mapping[str, Any], verify_checksum: bool) -> bool:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size != int(entry["size"]):
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != int(entry["size"]):
+            return False
+        return not verify_checksum or _file_checksum(path, str(entry["checksum_algorithm"])) == str(entry["checksum"])
+    except OSError:
+        # Broken git-annex links on Google Drive can report the target size via
+        # stat/lstat even though opening the target fails. They are never valid
+        # reusable dataset files.
         return False
-    return not verify_checksum or _file_checksum(path, str(entry["checksum_algorithm"])) == str(entry["checksum"])
 
 
 def run_nemar_http_download(
@@ -90,7 +97,11 @@ def run_nemar_http_download(
             marker = json.loads(marker_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             marker = {}
-    trust_sizes = marker.get("manifest_sha256") == manifest_hash and marker.get("complete") is True
+    trust_sizes = (
+        marker.get("schema") == HTTP_DOWNLOAD_MARKER_SCHEMA
+        and marker.get("manifest_sha256") == manifest_hash
+        and marker.get("complete") is True
+    )
 
     total = len(entries)
     for position, entry in enumerate(entries, start=1):
@@ -107,12 +118,21 @@ def run_nemar_http_download(
         expected_size = int(entry["size"])
         url = str(entry.get("bytes_url") or entry["url"])
         for attempt in range(retries):
+            if partial.is_symlink():
+                partial.unlink()
             current_size = partial.stat().st_size if partial.exists() else 0
-            if current_size == expected_size and _manifest_entry_is_valid(
-                partial, entry, verify_checksum=True
-            ):
-                partial.replace(destination)
-                break
+            if current_size == expected_size:
+                if _manifest_entry_is_valid(partial, entry, verify_checksum=True):
+                    partial.replace(destination)
+                    if _manifest_entry_is_valid(destination, entry, verify_checksum=True):
+                        break
+                    destination.unlink(missing_ok=True)
+                    if attempt + 1 >= retries:
+                        raise RuntimeError(f"Google Drive did not finalize {relative} as a regular file")
+                    time.sleep(2**attempt)
+                    continue
+                partial.unlink(missing_ok=True)
+                current_size = 0
             if current_size > expected_size:
                 partial.unlink()
                 current_size = 0
@@ -128,7 +148,10 @@ def run_nemar_http_download(
                                 handle.write(chunk)
                 if _manifest_entry_is_valid(partial, entry, verify_checksum=True):
                     partial.replace(destination)
-                    break
+                    if _manifest_entry_is_valid(destination, entry, verify_checksum=True):
+                        break
+                    destination.unlink(missing_ok=True)
+                    raise IOError(f"Finalized file is not a valid regular file: {relative}")
                 partial.unlink(missing_ok=True)
                 raise IOError(f"Size or checksum mismatch for {relative}")
             except (OSError, requests.RequestException) as error:
@@ -140,6 +163,7 @@ def run_nemar_http_download(
     marker_path.write_text(
         json.dumps(
             {
+                "schema": HTTP_DOWNLOAD_MARKER_SCHEMA,
                 "dataset": nemar_id,
                 "version": release,
                 "manifest_sha256": manifest_hash,

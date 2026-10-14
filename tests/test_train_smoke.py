@@ -24,6 +24,7 @@ def test_synthetic_baseline_and_external_smoke(tmp_path):
     config["models"]["logistic_regression"]["C"] = [1.0]
     config["models"]["linear_svm"]["C"] = [1.0]
     config["models"]["rbf_svm"].update({"C": [1.0], "gamma": ["scale"]})
+    config["models"]["gaussian_process"]["length_scale"] = [1.0]
     config["models"]["random_forest"].update(
         {"n_estimators": [10], "max_depth": [3], "min_samples_leaf": [2]}
     )
@@ -75,6 +76,7 @@ def test_synthetic_baseline_and_external_smoke(tmp_path):
         "logistic_regression",
         "linear_svm",
         "rbf_svm",
+        "gaussian_process",
         "random_forest",
         "xgboost",
     }

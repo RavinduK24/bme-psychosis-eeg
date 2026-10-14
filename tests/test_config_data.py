@@ -179,3 +179,16 @@ def test_http_manifest_download_is_verified_and_resumable(tmp_path, monkeypatch)
     first_call_count = len(calls)
     run_nemar_http_download("on-test", tmp_path, "1.0.0")
     assert len(calls) == first_call_count + 1
+
+    # A marker written before the regular-file validation schema must not
+    # authorize size-only reuse. This models legacy Google Drive git-annex
+    # placeholders that can report the expected target size but cannot be read.
+    downloaded.write_bytes(b"x" * len(content))
+    marker_path = target / ".bme_http_download.json"
+    legacy_marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    legacy_marker.pop("schema")
+    marker_path.write_text(json.dumps(legacy_marker), encoding="utf-8")
+    calls_before_repair = len(calls)
+    run_nemar_http_download("on-test", tmp_path, "1.0.0")
+    assert downloaded.read_bytes() == content
+    assert len(calls) == calls_before_repair + 2

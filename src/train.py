@@ -88,8 +88,15 @@ def _write_result_metadata(
 
 
 def _feature_columns(table: pd.DataFrame, feature_set: str) -> list[str]:
-    suffix = "__rel" if feature_set == "relative" else "__logabs"
-    columns = [column for column in table if column.endswith(suffix)]
+    suffixes = {
+        "relative": ("__rel",),
+        "log_absolute": ("__logabs",),
+        "proposal": ("__rel", "__entropy", "__stat"),
+        "proposal_log_absolute": ("__logabs", "__entropy", "__stat"),
+    }
+    if feature_set not in suffixes:
+        raise ValueError(f"Unknown feature set: {feature_set}")
+    columns = [column for column in table if column.endswith(suffixes[feature_set])]
     if not columns:
         raise ValueError(f"No {feature_set} feature columns found")
     return columns
@@ -170,7 +177,7 @@ def run_baselines(
     config: Mapping[str, Any],
     paths: ProjectPaths,
     *,
-    feature_set: str = "relative",
+    feature_set: str = "proposal",
     include_shap: bool = True,
     include_ablations: bool = True,
 ) -> dict[str, Any]:
@@ -259,7 +266,8 @@ def run_baselines(
 
     if include_ablations:
         ablation_rows = []
-        log_columns = _feature_columns(development, "log_absolute")
+        log_feature_set = "proposal_log_absolute" if feature_set == "proposal" else "log_absolute"
+        log_columns = _feature_columns(development, log_feature_set)
         for label, ablation_columns in [("log_absolute", log_columns)] + [
             (f"without_{band}", [column for column in columns if f"__{band}__" not in column])
             for band in config["preprocessing"]["bands"]
@@ -304,7 +312,7 @@ def run_external_validation(
     config: Mapping[str, Any],
     paths: ProjectPaths,
     *,
-    feature_set: str = "relative",
+    feature_set: str = "proposal",
 ) -> dict[str, Any]:
     table = pd.read_parquet(paths.processed / "features_subject.parquet")
     _require_processed_coverage(table, config, ["development", "external"])
@@ -494,11 +502,12 @@ def build_parser() -> argparse.ArgumentParser:
     preprocess.add_argument("--limit", type=int, default=None)
     preprocess.add_argument("--force", action="store_true")
     baseline = subcommands.add_parser("baseline")
-    baseline.add_argument("--feature-set", choices=["relative", "log_absolute"], default="relative")
+    feature_sets = ["proposal", "proposal_log_absolute", "relative", "log_absolute"]
+    baseline.add_argument("--feature-set", choices=feature_sets, default="proposal")
     baseline.add_argument("--skip-shap", action="store_true")
     baseline.add_argument("--skip-ablations", action="store_true")
     external = subcommands.add_parser("external")
-    external.add_argument("--feature-set", choices=["relative", "log_absolute"], default="relative")
+    external.add_argument("--feature-set", choices=feature_sets, default="proposal")
     return parser
 
 

@@ -30,6 +30,10 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.pytest_cache/
+.mpl-cache/
+.test-tmp/
+tmp/
 
 # Jupyter
 .ipynb_checkpoints/

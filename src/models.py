@@ -9,6 +9,8 @@ import numpy as np
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.gaussian_process import GaussianProcessClassifier
+from sklearn.gaussian_process.kernels import ConstantKernel, RBF
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
@@ -65,6 +67,19 @@ def build_model_registry(config: Mapping[str, Any], include_xgboost: bool = True
             },
             3,
         ),
+        "gaussian_process": ModelSpec(
+            "gaussian_process",
+            _scaled_pipeline(
+                GaussianProcessClassifier(
+                    kernel=ConstantKernel(1.0, constant_value_bounds="fixed") * RBF(1.0),
+                    random_state=seed,
+                    n_restarts_optimizer=0,
+                    max_iter_predict=200,
+                )
+            ),
+            {"model__kernel__k2__length_scale": list(grids["gaussian_process"]["length_scale"])},
+            4,
+        ),
         "random_forest": ModelSpec(
             "random_forest",
             Pipeline(
@@ -85,7 +100,7 @@ def build_model_registry(config: Mapping[str, Any], include_xgboost: bool = True
                 "model__max_depth": list(grids["random_forest"]["max_depth"]),
                 "model__min_samples_leaf": list(grids["random_forest"]["min_samples_leaf"]),
             },
-            4,
+            5,
         ),
     }
     if include_xgboost:
@@ -117,7 +132,7 @@ def build_model_registry(config: Mapping[str, Any], include_xgboost: bool = True
                 "model__max_depth": list(xgb["max_depth"]),
                 "model__learning_rate": list(xgb["learning_rate"]),
             },
-            5,
+            6,
         )
     return registry
 
