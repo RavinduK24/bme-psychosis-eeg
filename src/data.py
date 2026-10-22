@@ -7,6 +7,8 @@ import hashlib
 import shutil
 import subprocess
 import time
+import os
+import re
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -17,6 +19,55 @@ import requests
 
 LABEL_MAP = {"Control": 0, "Psychosis": 1}
 HTTP_DOWNLOAD_MARKER_SCHEMA = 2
+
+
+def materialize_local_dataset(source: str | Path, destination: str | Path, subjects=None) -> Path:
+    """Create a regular-file view of a local annex checkout without changing it.
+
+    Windows cannot always open Linux-created annex links. The payloads can
+    nevertheless exist under .git/annex/objects. Hard-link those bytes into a
+    separate cache folder (copy if linking is unsupported). No network is used.
+    """
+    source, destination = Path(source).resolve(), Path(destination).resolve()
+    if destination == source or source in destination.parents:
+        raise ValueError("Materialized view must be outside the source dataset")
+    listing = subprocess.run(["git", "-C", str(source), "ls-tree", "-r", "-z", "HEAD"], check=True, capture_output=True).stdout
+    for entry in listing.split(b"\0"):
+        if not entry:
+            continue
+        info, relative_bytes = entry.split(b"\t", 1)
+        mode, kind, blob = info.decode().split()
+        relative = Path(relative_bytes.decode("utf-8"))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("Unsafe dataset entry")
+        if subjects and relative.parts[0].startswith("sub-") and relative.parts[0] not in subjects:
+            continue
+        origin = source / relative
+        if mode == "120000":
+            link = subprocess.run(["git", "-C", str(source), "cat-file", "blob", blob], check=True, capture_output=True, text=True).stdout.strip()
+            origin = (origin.parent / link).resolve()
+            annex = source / ".git" / "annex" / "objects"
+            if annex not in origin.parents:
+                raise ValueError(f"Link outside local annex store: {relative}")
+        if not origin.is_file():
+            raise FileNotFoundError(f"Local payload is missing: {origin}")
+        with origin.open("rb") as handle:
+            handle.read(1)
+        size = origin.stat().st_size
+        match = re.match(r"MD5E-s(\d+)--", origin.name)
+        if match and size != int(match.group(1)):
+            raise ValueError(f"Truncated local annex payload: {relative}")
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_file() and not target.is_symlink() and target.stat().st_size == size:
+            continue
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"Unexpected existing cache file: {target}")
+        try:
+            os.link(origin, target)
+        except OSError:
+            shutil.copyfile(origin, target)
+    return destination
 
 
 def canonical_channel_name(name: str) -> str:
@@ -254,7 +305,7 @@ def _read_sidecar(vhdr_path: Path) -> tuple[dict[str, Any], pd.DataFrame]:
 
 def _brainvision_companions(vhdr_path: Path | None) -> tuple[Path | None, Path | None]:
     """Resolve required data and optional marker files without loading samples."""
-    if vhdr_path is None or not vhdr_path.exists():
+    if vhdr_path is None:
         return None, None
     entries: dict[str, str] = {}
     try:
@@ -278,6 +329,18 @@ def _brainvision_companions(vhdr_path: Path | None) -> tuple[Path | None, Path |
         sibling = vhdr_path.with_suffix(".vmrk")
         marker_path = sibling if sibling.exists() else None
     return data_path, marker_path
+
+
+def _readable_file(path: Path | None) -> bool:
+    if path is None:
+        return False
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+        with path.open("rb") as handle:
+            return bool(handle.read(1))
+    except OSError:
+        return False
 
 
 def _medication_values(dataset_root: Path) -> dict[str, float]:
@@ -340,9 +403,9 @@ def build_manifest(raw_root: str | Path, config: Mapping[str, Any]) -> pd.DataFr
                         eeg_channels.append(name)
             diagnosis = str(record["type"])
             batch = "acquisition_2" if role == "external" or subject_id in acquisition_2 else "acquisition_1"
-            header_available = bool(vhdr and vhdr.exists())
-            data_available = bool(eeg_file and eeg_file.exists())
-            marker_available = bool(vmrk_file is None or vmrk_file.exists())
+            header_available = _readable_file(vhdr)
+            data_available = _readable_file(eeg_file)
+            marker_available = vmrk_file is None or _readable_file(vmrk_file)
             recording_complete = header_available and data_available and marker_available
             rows.append(
                 {

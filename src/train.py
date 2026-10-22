@@ -17,6 +17,7 @@ from .data import (
     build_manifest,
     common_eeg_channels,
     load_feature_table,
+    materialize_local_dataset,
     run_nemar_download,
     save_manifest,
     validate_manifest,
@@ -37,6 +38,7 @@ from .evaluation import (
     permutation_auc_test,
     select_threshold,
     stratified_bootstrap_metrics,
+    bootstrap_oof_predictions,
 )
 from .explain import (
     bootstrap_stability,
@@ -118,6 +120,10 @@ def _require_processed_coverage(
         cohort_qc = table.loc[table["cohort"] == cohort, "qc_pass"]
         if cohort_qc.isna().any():
             raise RuntimeError(f"Processed coverage incomplete for {cohort}: missing QC decisions")
+        if "exclusion_reason" in table:
+            errors = table.loc[table["cohort"] == cohort, "exclusion_reason"].fillna("").str.startswith(("preprocessing_error:", "missing_brainvision_header"))
+            if errors.any():
+                raise RuntimeError(f"{cohort}: {int(errors.sum())} processing failures must be repaired; these are not scientific QC exclusions")
 
 
 def prepare_manifest(config: Mapping[str, Any], paths: ProjectPaths, download: bool = False) -> tuple[pd.DataFrame, dict[str, Any]]:
@@ -130,7 +136,13 @@ def prepare_manifest(config: Mapping[str, Any], paths: ProjectPaths, download: b
                 spec["nemar_version"],
                 backend=str(config["project"].get("download_backend", "http")),
             )
-    manifest = build_manifest(paths.raw, config)
+    raw_root = paths.raw
+    if config["project"].get("materialize_local_annex"):
+        raw_root = paths.cache / "materialized_raw"
+        for role in ("development", "external"):
+            dataset = config["datasets"][role]["nemar_id"]
+            materialize_local_dataset(paths.raw / dataset, raw_root / dataset)
+    manifest = build_manifest(raw_root, config)
     validation = validate_manifest(manifest, config, require_downloads=True)
     save_manifest(manifest, paths.processed / "manifest.parquet")
     _write_json(validation, paths.processed / "manifest_validation.json")
@@ -181,6 +193,15 @@ def run_baselines(
     include_shap: bool = True,
     include_ablations: bool = True,
 ) -> dict[str, Any]:
+    baseline_dir = paths.results / "baseline" / feature_set
+    completed = baseline_dir / "development_complete.json"
+    if completed.exists():
+        saved = json.loads(completed.read_text())
+        if saved["config_hash"] != config_hash(config):
+            raise RuntimeError("Baseline results have different settings; preserve them and use a new result root")
+        return {"selected_model": saved["selected_model"], "summary": pd.read_csv(baseline_dir / "model_summary.csv"), "baseline_dir": baseline_dir}
+    if (paths.results / "external" / feature_set / "evaluation_complete.json").exists():
+        raise RuntimeError("External evaluation already exists; do not retrain these baseline locks")
     table = pd.read_parquet(paths.processed / "features_subject.parquet")
     _require_processed_coverage(table, config, ["development"])
     development = table.loc[(table["cohort"] == "ds003944") & table["qc_pass"].astype(bool)].reset_index(drop=True)
@@ -192,6 +213,10 @@ def run_baselines(
     result = nested_cv_evaluate(X, y, metadata, registry, config)
     baseline_dir = paths.results / "baseline" / feature_set
     _save_nested_result(result, baseline_dir)
+    for name, group in result.predictions.groupby("model"):
+        samples = bootstrap_oof_predictions(group, config["validation"]["bootstrap_resamples"], config["project"]["seed"])
+        samples.to_parquet(baseline_dir / f"internal_bootstrap_{name}.parquet", index=False)
+        samples.drop(columns="bootstrap_draw").quantile([.025, .975]).T.to_csv(baseline_dir / f"internal_intervals_{name}.csv")
     _write_result_metadata(config, baseline_dir, feature_set, columns)
     selected = choose_model(result.summary, registry, float(config["validation"]["simplicity_tolerance_auc"]))
     nested_thresholds = {}
@@ -252,6 +277,7 @@ def run_baselines(
         y,
         metadata,
         config,
+        fitted_folds=result.fitted_folds,
     )
     combat_aggregated = combat_predictions.groupby(["participant_id", "label"], as_index=False)["score"].mean()
     combat_threshold = select_threshold(combat_aggregated["label"], combat_aggregated["score"])
@@ -263,6 +289,17 @@ def run_baselines(
         "combat_cv_metrics": combat_metrics,
     }
     _write_json(shift, baseline_dir / "combat_sensitivity.json")
+    # Freeze the complete sensitivity pipeline now, before any external evaluation.
+    from sklearn.impute import SimpleImputer
+    from sklearn.base import clone
+    from .harmonization import CombatHarmonizer
+    combat_imputer = SimpleImputer(strategy="median").fit(X)
+    combat_harmonizer = CombatHarmonizer()
+    combat_train = combat_harmonizer.fit_transform(combat_imputer.transform(X), metadata)
+    combat_estimator = clone(registry[selected].estimator).set_params(**selected_lock["best_params"]).fit(combat_train, y)
+    joblib.dump({"imputer": combat_imputer, "harmonizer": combat_harmonizer,
+                 "estimator": combat_estimator, "threshold": combat_threshold,
+                 "config_hash": config_hash(config)}, baseline_dir / "locked_combat.joblib")
 
     if include_ablations:
         ablation_rows = []
@@ -305,6 +342,8 @@ def run_baselines(
             ignore_index=True,
         )
         confounds.to_csv(baseline_dir / "confound_sensitivity.csv", index=False)
+    _write_json({"config_hash": config_hash(config), "selected_model": selected,
+                 "include_shap": include_shap, "include_ablations": include_ablations}, completed)
     return {"selected_model": selected, "summary": result.summary, "baseline_dir": baseline_dir}
 
 
@@ -348,6 +387,8 @@ def run_external_validation(
     missing_locks = [name for name in registry if not (baseline_dir / f"locked_{name}.joblib").exists()]
     if missing_locks:
         raise RuntimeError(f"External evaluation requires locked model artifacts: {missing_locks}")
+    if not (baseline_dir / "locked_combat.joblib").exists():
+        raise RuntimeError("Complete the baseline ComBat sensitivity before external evaluation")
     _write_result_metadata(config, external_dir, feature_set, columns)
     all_predictions = []
     metric_rows = []
@@ -356,6 +397,8 @@ def run_external_validation(
     locked_models = {}
     for name in registry:
         locked = joblib.load(baseline_dir / f"locked_{name}.joblib")
+        if locked["config_hash"] != config_hash(config):
+            raise RuntimeError("Baseline lock/config mismatch; use the original run configuration")
         locked_models[name] = locked
         metrics, predictions = evaluate_external(locked, ext_X, ext_y, ext_meta)
         metric_rows.append({"model": name, **metrics})
@@ -422,17 +465,15 @@ def run_external_validation(
     selected_lock = locked_models[selected]
     combat_summary = json.loads((baseline_dir / "combat_sensitivity.json").read_text(encoding="utf-8"))
     combat_threshold = float(combat_summary["combat_cv_metrics"]["threshold"])
-    combat_metrics, combat_predictions, _, _ = combat_external_sensitivity(
-        registry[selected],
-        selected_lock["best_params"],
-        dev_X,
-        dev_y,
-        dev_meta,
-        ext_X,
-        ext_y,
-        ext_meta,
-        combat_threshold,
-    )
+    from .models import continuous_scores
+    combat_lock = joblib.load(baseline_dir / "locked_combat.joblib")
+    if combat_lock["config_hash"] != config_hash(config):
+        raise RuntimeError("ComBat lock/config mismatch")
+    combat_values = combat_lock["harmonizer"].transform(combat_lock["imputer"].transform(ext_X), ext_meta)
+    combat_scores = continuous_scores(combat_lock["estimator"], combat_values)
+    combat_metrics = classification_metrics(ext_y, combat_scores, combat_lock["threshold"])
+    combat_predictions = pd.DataFrame({"participant_id": ext_meta.participant_id, "label": ext_y,
+                                      "score": combat_scores, "prediction": (combat_scores >= combat_lock["threshold"]).astype(int)})
     combat_predictions.to_parquet(external_dir / "combat_predictions.parquet", index=False)
     _write_json(combat_metrics, external_dir / "combat_metrics.json")
 
@@ -473,6 +514,7 @@ def run_external_validation(
                 column: [float(bootstrap[column].quantile(0.025)), float(bootstrap[column].quantile(0.975))]
                 for column in bootstrap
             }
+            bootstrap.to_csv(external_dir / f"stability_bootstrap_{name}.csv", index=False)
             _write_json(stability, external_dir / f"feature_stability_{name}.json")
 
     medication = external.loc[(external["label"] == 1) & external["medication_cpz"].notna()].copy()
@@ -508,6 +550,10 @@ def build_parser() -> argparse.ArgumentParser:
     baseline.add_argument("--skip-ablations", action="store_true")
     external = subcommands.add_parser("external")
     external.add_argument("--feature-set", choices=feature_sets, default="proposal")
+    neural = subcommands.add_parser("neural")
+    neural.add_argument("architecture", choices=["gru", "gnn", "gnn_gru"])
+    neural.add_argument("--external", action="store_true")
+    neural.add_argument("--skip-explanations", action="store_true")
     return parser
 
 
@@ -535,6 +581,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif args.command == "external":
         output = run_external_validation(config, paths, feature_set=args.feature_set)
         print(output["metrics"].to_string(index=False))
+    elif args.command == "neural":
+        from .neural import run_neural, evaluate_neural_external
+        result = evaluate_neural_external(config, paths, args.architecture) if args.external else run_neural(config, paths, args.architecture, explain=not args.skip_explanations)
+        print(result.to_string(index=False))
 
 
 if __name__ == "__main__":

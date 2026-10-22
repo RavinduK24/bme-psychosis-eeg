@@ -30,7 +30,7 @@ class ProjectPaths:
         version = str(project["feature_version"])
         return cls(
             root=base,
-            raw=base / "raw",
+            raw=Path(project["raw_root"]).expanduser() if project.get("raw_root") else base / "raw",
             processed=base / "processed" / version,
             results=base / "results" / version,
             cache=base / "cache",

@@ -189,13 +189,13 @@ def plot_band_topomaps(importance: pd.Series, output_path: str | Path) -> Path:
     import mne
 
     matrix = importance_matrix(importance)
-    montage = mne.channels.make_standard_montage("standard_1005")
+    montage = mne.channels.make_standard_montage("colin27_1005")
     available = [channel for channel in matrix.index if channel in montage.ch_names]
     if len(available) < 4:
         raise ValueError("Too few standard-position electrodes for a topomap")
     info = mne.create_info(available, sfreq=250.0, ch_types="eeg")
     info.set_montage(montage)
-    bands = list(matrix.columns)
+    bands = [band for band in ("delta", "theta", "alpha", "beta") if band in matrix.columns]
     figure, axes = plt.subplots(1, len(bands), figsize=(4 * len(bands), 3.5))
     axes = np.atleast_1d(axes)
     vmax = float(np.nanmax(matrix.loc[available, bands].to_numpy()))

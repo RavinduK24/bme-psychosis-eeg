@@ -74,6 +74,7 @@ def build_model_registry(config: Mapping[str, Any], include_xgboost: bool = True
                     kernel=ConstantKernel(1.0, constant_value_bounds="fixed") * RBF(1.0),
                     random_state=seed,
                     n_restarts_optimizer=0,
+                    optimizer=None,
                     max_iter_predict=200,
                 )
             ),
@@ -90,7 +91,7 @@ def build_model_registry(config: Mapping[str, Any], include_xgboost: bool = True
                         RandomForestClassifier(
                             class_weight="balanced",
                             random_state=seed,
-                            n_jobs=-1,
+                            n_jobs=1,
                         ),
                     ),
                 ]
@@ -120,7 +121,7 @@ def build_model_registry(config: Mapping[str, Any], include_xgboost: bool = True
                             objective="binary:logistic",
                             eval_metric="logloss",
                             random_state=seed,
-                            n_jobs=-1,
+                            n_jobs=1,
                             subsample=float(xgb["subsample"]),
                             colsample_bytree=float(xgb["colsample_bytree"]),
                         ),

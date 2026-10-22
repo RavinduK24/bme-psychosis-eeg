@@ -1,4 +1,4 @@
-# Cross-cohort EEG baselines for first-episode psychosis
+# Cross-cohort EEG student prototype
 
 This repository contains a Colab-oriented, leakage-safe baseline pipeline for
 OpenNeuro datasets `ds003944` and `ds003947`. It downloads persistent raw data
@@ -6,7 +6,10 @@ to Google Drive, validates and preprocesses BrainVision EEG, extracts compact
 electrode-by-band spectral features, and evaluates classical models internally
 and on a frozen external cohort.
 
-The current milestone intentionally excludes GRU, GNN, and GNN+GRU models.
+The prototype includes seven classical baselines plus GRU, spatial GNN and
+GNN+GRU models. It uses participant-level validation and a frozen external cohort.
+See [Colab instructions](docs/COLAB.md), [methods and limitations](docs/METHODS.md)
+and the [report guide](docs/REPORT_GUIDE.md).
 
 ## Workflow
 
@@ -15,9 +18,16 @@ Run the notebooks in order:
 1. `notebooks/BME_data_validity.ipynb`
 2. `notebooks/BME_preprocessing.ipynb`
 3. `notebooks/BME_baseline.ipynb`
-4. `notebooks/BME_external_validation.ipynb`
+4. `notebooks/BME_gru.ipynb`
+5. `notebooks/BME_static_gnn.ipynb`
+6. `notebooks/BME_gnn_gru.ipynb`
+7. `notebooks/BME_neural_ablations.ipynb` (optional, development only)
+8. `notebooks/BME_model_comparison.ipynb`
+9. `notebooks/BME_external_validation.ipynb`
 
-The two GNN notebooks are placeholders for a later milestone.
+Existing local datasets can live in `data/on003944` and `data/on003947`.
+Set `project.raw_root` or notebook `RAW_ROOT` to their parent folder and use
+`DOWNLOAD=False`. Files must be readable payloads, not broken annex links.
 
 In Colab, mount Google Drive and set `project.drive_root` in
 `configs/base.yaml` if the default path is unsuitable. The default layout is:
@@ -25,12 +35,13 @@ In Colab, mount Google Drive and set `project.drive_root` in
 ```text
 MyDrive/bme-psychosis-eeg/
   raw/          # immutable NEMAR/OpenNeuro BIDS datasets
-  processed/v2/ # proposal-aligned subject artifacts and manifests
-  results/v2/   # models, predictions, statistics and figures
+  processed/v3/ # proposal-aligned subject artifacts and manifests
+  results/v3/   # models, predictions, statistics and figures
   cache/
 ```
 
-Install the Python requirements with `pip install -r requirements.txt`. The
+Install all models with `pip install -r requirements-neural.txt` (or only classical
+dependencies with `requirements.txt`). The
 default downloader reads each pinned NEMAR release manifest over HTTPS,
 continues interrupted files from `.part` artifacts, and validates their size
 and MD5/Git-object checksum before use. It does not require Bun, DataLad,
@@ -43,7 +54,7 @@ Drive and are reused across sessions:
 ```bash
 git clone https://github.com/RavinduK24/bme-psychosis-eeg.git /content/bme-psychosis-eeg
 cd /content/bme-psychosis-eeg
-pip install -r requirements.txt
+pip install -r requirements-neural.txt
 ```
 
 If this GitHub repository is private, create a fine-grained GitHub token with
@@ -73,7 +84,7 @@ backend is recommended for Colab and Google Drive.
   normalized spectral entropy, and compact time-domain statistics.
 - Preprocessing applies a 60 Hz notch, 1-40 Hz bandpass, 250 Hz resampling,
   automatic bad-channel interpolation, average reference, and deterministic
-  extended-Infomax ICA with ICLabel. The four-subject smoke test is selected
+  extended-Infomax ICA with ICLabel on a 1–100 Hz copy. The four-subject smoke test is selected
   without diagnosis and covers the available acquisition formats.
 - Relative band power is primary because it is less sensitive to recording
   gain; log absolute power remains a prespecified sensitivity analysis.
@@ -95,10 +106,18 @@ orchestrate it. Result directories contain predictions, bootstrap draws,
 statistics, SHAP arrays/rankings, plots, locked models, and the configuration
 hash needed to identify the exact run.
 
-## Local verification
+## Neural models
 
-The unit tests use synthetic arrays and do not require the EEG downloads:
+The GNN uses a fixed nearest-electrode geometry graph, implemented in ordinary
+PyTorch. The GRU consumes chronological window features; the hybrid graph-encodes
+each window before temporal modelling. All predict once per participant.
+Inner folds select hidden size and early-stop epochs; outer folds remain held out.
+Completed outer folds resume from Drive. Neural explanations use integrated
+gradients; the classical workflow retains SHAP. Both report rank and top-feature
+stability. Frozen neural checkpoints and result hashes are stored under
+`results/v3/neural/prototype_v1`.
 
-```bash
-pytest -q
-```
+The existing tests remain in the repository. New prototype verification uses
+temporary synthetic-data checks, removed after development. Real EEG results
+must be obtained by running the notebooks; no performance claim is implied by
+successful synthetic checks.

@@ -144,6 +144,7 @@ def nested_cv_evaluate(
     for name in selected_names:
         spec = registry[name]
         for repeat, fold, train, outer_validation in splits:
+            print(f"{name}: repeat {repeat + 1}/{validation['outer_repeats']}, fold {fold + 1}/{validation['outer_folds']}", flush=True)
             assert_subject_disjoint(meta.iloc[train]["participant_id"], meta.iloc[outer_validation]["participant_id"])
             inner = _inner_splitter(
                 y_values[train],
@@ -156,7 +157,7 @@ def nested_cv_evaluate(
                 spec.parameter_grid or {},
                 scoring="roc_auc",
                 cv=inner,
-                n_jobs=-1,
+                n_jobs=int(validation.get("n_jobs", 2)),
                 refit=True,
                 error_score="raise",
             )
@@ -205,7 +206,11 @@ def nested_cv_evaluate(
     summaries = []
     for name, group in aggregated.groupby("model"):
         threshold = select_threshold(group["label"], group["score"])
-        summaries.append({"model": name, **classification_metrics(group["label"], group["score"], threshold)})
+        metrics = classification_metrics(group["label"], group["score"], threshold)
+        heldout_decisions = classification_metrics(group["label"], group["vote"], 0.5)
+        for key in ("balanced_accuracy", "sensitivity", "specificity", "precision", "f1", "tn", "fp", "fn", "tp"):
+            metrics[key] = heldout_decisions[key]
+        summaries.append({"model": name, **metrics, "decision_source": "outer_fold_threshold_votes"})
     return NestedCVResult(predictions, pd.DataFrame(fold_rows), pd.DataFrame(summaries), fitted_folds)
 
 
@@ -231,7 +236,7 @@ def fit_locked_model(
     seed = int(config["project"]["seed"])
     folds = int(config["validation"]["outer_folds"])
     splits = _inner_splitter(y_values, metadata["acquisition"].to_numpy(), folds, seed)
-    search = GridSearchCV(clone(spec.estimator), spec.parameter_grid or {}, scoring="roc_auc", cv=splits, n_jobs=-1, refit=True)
+    search = GridSearchCV(clone(spec.estimator), spec.parameter_grid or {}, scoring="roc_auc", cv=splits, n_jobs=int(config["validation"].get("n_jobs", 2)), refit=True)
     search.fit(X, y_values)
     threshold_source = "repeated_nested_oof"
     if threshold is None:
@@ -323,6 +328,24 @@ def stratified_bootstrap_metrics(
     return frame.reset_index()
 
 
+def bootstrap_oof_predictions(predictions, n_resamples=2000, seed=2026):
+    """Subject-level uncertainty with already-held-out decisions, no retuned threshold."""
+    frame = predictions.copy()
+    frame["vote"] = (frame.score >= frame.fold_threshold).astype(float)
+    subjects = frame.groupby(["participant_id", "label"], as_index=False).agg(score=("score", "mean"), vote=("vote", "mean"))
+    y, scores, votes = subjects.label.to_numpy(), subjects.score.to_numpy(), subjects.vote.to_numpy()
+    rng = np.random.default_rng(seed)
+    groups = [np.flatnonzero(y == k) for k in (0, 1)]
+    rows = []
+    for draw in range(int(n_resamples)):
+        sample = np.concatenate([rng.choice(indices, len(indices), replace=True) for indices in groups])
+        metrics = classification_metrics(y[sample], votes[sample], .5)
+        metrics['roc_auc'] = float(roc_auc_score(y[sample], scores[sample]))
+        metrics['brier'] = float(brier_score_loss(y[sample], scores[sample]))
+        rows.append({'bootstrap_draw': draw, **metrics})
+    return pd.DataFrame(rows)
+
+
 def paired_bootstrap_difference(
     y_true: Sequence[int],
     scores_a: Sequence[float],
@@ -356,7 +379,7 @@ def paired_bootstrap_difference(
         "difference": float(statistic(truth, a, b)),
         "lower": float(np.quantile(differences, 0.025)),
         "upper": float(np.quantile(differences, 0.975)),
-        "p_two_sided": float(2 * min(np.mean(differences <= 0), np.mean(differences >= 0))),
+        "p_two_sided": float(min(1., (1 + np.sum(np.abs(differences - statistic(truth, a, b)) >= abs(statistic(truth, a, b)))) / (len(differences) + 1))),
     }
 
 
@@ -401,6 +424,7 @@ def combat_cross_validate_fixed(
     y: pd.Series | np.ndarray,
     metadata: pd.DataFrame,
     config: Mapping[str, Any],
+    fitted_folds: Sequence[dict[str, Any]] | None = None,
 ) -> pd.DataFrame:
     """ComBat on/off sensitivity using locked model parameters and saved split logic."""
     y_values = np.asarray(y, dtype=int)
@@ -416,7 +440,12 @@ def combat_cross_validate_fixed(
         harmonizer = CombatHarmonizer()
         train_x = harmonizer.fit_transform(train_imputed, meta.iloc[train])
         validation_x = harmonizer.transform(validation_imputed, meta.iloc[validation])
-        estimator = clone(spec.estimator).set_params(**dict(best_params))
+        # Reuse parameters selected without this outer validation fold's labels.
+        parameters = dict(best_params)
+        if fitted_folds is not None:
+            fitted = next(item for item in fitted_folds if item["model"] == spec.name and item["repeat"] == repeat and item["fold"] == fold)
+            parameters = {key: fitted["estimator"].get_params()[key] for key in spec.parameter_grid}
+        estimator = clone(spec.estimator).set_params(**parameters)
         estimator.fit(train_x, y_values[train])
         scores = continuous_scores(estimator, validation_x)
         for index, score in zip(validation, scores):

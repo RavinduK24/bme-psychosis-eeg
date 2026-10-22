@@ -1,9 +1,11 @@
 project:
   name: bme-psychosis-eeg
   seed: 2026
-  feature_version: v2
+  feature_version: v3
   drive_root: /content/drive/MyDrive/bme-psychosis-eeg
   download_backend: http
+  raw_root: null  # Optional folder containing on003944 and on003947 (e.g. local data/)
+  materialize_local_annex: false  # Local notebooks enable a regular-file cache view.
 
 datasets:
   development:
@@ -37,6 +39,7 @@ preprocessing:
   notch_frequency: 60.0
   l_freq: 1.0
   h_freq: 40.0
+  ica_h_freq: 100.0
   target_sfreq: 250.0
   edge_crop_seconds: 2.0
   window_seconds: 5.0
@@ -71,6 +74,7 @@ preprocessing:
     beta: [13.0, 30.0]
 
 validation:
+  n_jobs: 2
   outer_folds: 4
   outer_repeats: 5
   inner_folds: 3
@@ -99,3 +103,20 @@ models:
     learning_rate: [0.03, 0.1]
     subsample: 0.8
     colsample_bytree: 0.8
+
+# Small neural prototypes; inherit participant-level CV settings above.
+neural:
+  run_name: prototype_v1
+  feature_set: proposal
+  graph: spatial
+  graph_neighbors: 4
+  hidden_sizes: [16, 32]
+  learning_rate: 0.001
+  weight_decay: 0.01
+  dropout: 0.3
+  batch_size: 8
+  max_epochs: 60
+  patience: 8
+  max_windows: null
+  attribution_steps: 16
+  device: auto

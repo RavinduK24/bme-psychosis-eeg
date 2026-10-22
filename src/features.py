@@ -132,7 +132,9 @@ def aggregate_subject_artifacts(
     expected_schema: tuple[list[str], list[str]] | None = None
     for record in manifest.to_dict("records"):
         path_value = record.get("artifact_path")
-        path = Path(path_value) if path_value else root / record["cohort"] / f"{record['participant_id']}.npz"
+        path = Path(path_value) if isinstance(path_value, (str, Path)) and str(path_value) else root / record["cohort"] / f"{record['participant_id']}.npz"
+        if not path.exists():
+            path = root / record["cohort"] / f"{record['participant_id']}.npz"
         if not path.exists():
             continue
         artifact = load_subject_artifact(path)

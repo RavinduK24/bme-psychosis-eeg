@@ -8,6 +8,8 @@ eeg_cache/
 processed/
 outputs/
 artifacts/
+results/
+*.joblib
 
 # EEG file formats
 *.edf

@@ -1,0 +1,171 @@
+# Prototype methods and reasoning
+
+This is an undergraduate research prototype. It implements classical baselines,
+a temporal GRU, a spatial graph convolutional network (GNN), and a GNN+GRU.
+It produces reproducible experiment artifacts, not clinical diagnoses.
+
+## Cohorts and storage
+
+`ds003944` / `on003944` is the development cohort (82 before QC).
+`ds003947` / `on003947` is the external cohort (61 before QC). Expected labels
+are 50/32 and 31/30 Psychosis/Control respectively. Both are pinned to NEMAR
+v1.0.0, corresponding to OpenNeuro v1.0.1. Ten second-acquisition development
+subjects allow that acquisition to be represented during training.
+
+The validity notebook verifies metadata and readable recording components.
+Existing local or Drive folders need no download. A `.vhdr` header and its
+declared `.eeg` data file must contain actual bytes. A Git checkout containing
+broken git-annex links is not a downloaded dataset. Marker files are required
+only when the header declares them. Never bypass this validation to start a run.
+
+Use `project.raw_root` to point to the parent containing both cohort folders.
+Outputs use `project.drive_root` (Colab) or `outputs/` (local notebooks).
+Keep these settings identical across notebooks. Processing is resumable at
+participant level; neural training is resumable at completed outer-fold level.
+Classical CV must be rerun if interrupted before its results are saved.
+
+## Preprocessing and features
+
+The existing proposal implementation uses canonical common EEG electrodes,
+a standard montage, 60 Hz notch, 1–40 Hz FIR bandpass, resampling to 250 Hz,
+automatic bad-channel detection/interpolation, average reference, extended
+Infomax ICA and ICLabel. ICA uses up to 30 components and fits on at most the
+first 120 seconds of a parallel 1–100 Hz copy; at most three high-confidence
+artifact components are removed. This meets ICLabel's passband recommendation
+while the saved modelling features retain the proposal's 1–40 Hz band. The
+60 Hz notch is applied to both copies before filtering.
+
+After trimming two seconds at each edge, use non-overlapping **5-second**
+windows. Reject amplitude/flatness/RMS outliers and require at least 30 valid
+windows and 50% retained. Annotation-rejected windows count against retention.
+All thresholds live in YAML and must be settled without looking at diagnosis
+or classifier performance. Processing errors block modelling rather than
+silently becoming scientific QC exclusions.
+
+Every accepted subject has tensors `(windows, electrodes, features)`:
+
+| Saved array | Features per electrode |
+|---|---|
+| `x_relative` | delta, theta, alpha, beta / total 1–40 Hz power |
+| `x_log_absolute` | log10 absolute power in the same bands |
+| `x_entropy` | normalized spectral entropy |
+| `x_statistical` | variance, RMS, peak-to-peak, skewness, excess kurtosis |
+
+The primary `proposal` representation concatenates relative power, entropy and
+statistics (10 features per electrode). Classical models average all valid
+windows. Neural models use the same 10-feature representation at every window.
+`relative` is a four-feature spectral-only ablation; `proposal_log_absolute`
+replaces relative power with log-absolute power. Original window indices are
+retained. No diagnosis, age, sex or acquisition identifier enters primary EEG
+prediction. Missing/non-finite neural tensors are rejected, not silently filled.
+
+The proposal diagram's 10-second windows and single train/validation/test split
+are not the executable defaults: this prototype retains the previously agreed
+5-second windows and repeated nested CV. Document that adaptation explicitly.
+Graph edges use electrode geometry, not learned functional connectivity.
+
+## Models
+
+| Model | Input and computation |
+|---|---|
+| Dummy | Stratified class draws, chance comparator |
+| Logistic regression | L2, balanced class weights |
+| Linear / RBF SVM | Standardized participant features, training-only probability fitting |
+| Random forest | Balanced weights, shallow-depth/min-leaf grid |
+| XGBoost | Small depth/tree/learning-rate grid |
+| Gaussian process | Fixed RBF length-scale candidates |
+| GRU | Flatten electrode features per window → one GRU → dropout → logit |
+| GNN | Mean windows → two GCN layers → mean electrode pooling → logit |
+| GNN+GRU | Two GCN layers per window → electrode pooling → GRU → logit |
+
+The GNN uses a symmetric four-nearest-electrode graph with self loops and
+`D^-1/2 A D^-1/2` normalization. The same graph is used for every participant;
+there are no participant nodes or inter-participant edges. Each graph layer is
+`ReLU(A_normalized X W + b)`. The identity-graph ablation removes message passing.
+The geometry graph contains no fitted dataset statistics.
+
+Neural defaults: hidden sizes 16/32, dropout 0.3, AdamW learning rate 0.001,
+weight decay 0.01, batch size 8, at most 60 epochs, early-stop patience 8,
+gradient norm cap 1. Binary cross entropy uses the training-fold negative/positive
+class ratio. Standardization uses equal-participant moments from training data
+only, so longer recordings do not dominate the scaling statistics. Batches
+contain complete participants; padding is masked/packed. `max_windows: null`
+retains all windows. A deterministic cap is available only as an explicit
+runtime sensitivity, not a way to select high-performing windows.
+
+Retained windows are chronological, but the GRU does not explicitly model
+elapsed time across rejected windows. This is a temporal-model limitation.
+
+## Validation and model selection
+
+All primary models use the same seeded four outer folds, five repeats and three
+inner folds. Diagnosis × acquisition stratification is used when counts permit;
+otherwise diagnosis stratification is used. Participants never cross folds.
+
+Classical imputation/scaling/model selection occurs inside inner training folds.
+Neural scaling is fitted independently in each inner training fold. Hidden size
+is selected by inner OOF AUC, epochs by the median inner-fold early-stop epoch.
+The outer refit uses that fixed epoch count and does not inspect outer labels.
+Early stopping and configuration selection reuse inner validation data, which
+is why inner AUC is a tuning score, not a reported generalization estimate.
+
+Internal AUC and Brier use participant-averaged outer OOF probabilities.
+Internal threshold-dependent metrics use votes from each outer fold's
+training-derived threshold. A separate threshold derived from pooled development
+OOF scores is frozen for external use; its in-sample threshold performance is
+not reported as unbiased internal accuracy.
+
+After development training, `freeze_comparison` records every model checksum
+and chooses by AUC, favoring simpler models within 0.02 AUC. Simplicity order:
+LR, linear SVM, RBF SVM, GPC, RF, XGBoost, GRU, GNN, GNN+GRU. This is a
+predeclared convention rather than a claim about parameter counts. The Dummy
+model cannot be selected. The external notebook evaluates every prespecified
+model and preserves the development-selected reference for statistical contrasts.
+
+Neural checkpoints include weights, graph, scaler, schema, IDs, configuration
+hash, threshold and input fingerprint. Loading is restricted to the safe
+PyTorch weight format. Completed neural external results are reused. Keep all
+result files together; do not delete completion markers to rerun experiments
+after inspecting external results.
+
+## Explanations, statistics and sensitivity analyses
+
+Classical models use held-out SHAP (linear, tree or capped kernel explainer).
+Neural models use **integrated gradients of the output logit** along the path
+from the training-mean input to each held-out participant, summed over windows.
+These are not SHAP values. Signs may cancel when aggregating over time;
+mean absolute participant attributions describe the model, not EEG causality.
+Do not compare attribution magnitudes directly across model families.
+
+Both workflows aggregate electrode-feature importance and report foldwise
+Spearman rank correlation and top-10/top-20 Jaccard overlap, plus internal-to-
+external stability and participant-bootstrap intervals. Repeated explanations
+are averaged per participant before transfer-stability bootstrapping.
+
+External uncertainty uses 2,000 class-stratified participant bootstraps.
+Paired model differences align the same IDs and labels; approximate centered
+bootstrap p-values receive Holm correction. A 10,000-label permutation test
+evaluates frozen external scores. These intervals are conditional on trained
+models and do not capture training-set or model-selection uncertainty.
+Small samples and multiple analyses limit strong claims of superiority.
+
+Classical sensitivities include ComBat on/off, relative/log-absolute power,
+leave-one-band-out, age/sex-only and EEG-plus-age/sex models. ComBat uses
+acquisition, age and sex, never diagnosis, and refuses unseen acquisition sites.
+Acquisition-classifier AUC before/after ComBat measures residual batch signal.
+ComBat sensitivity uses the selected model family and is exploratory; model-family
+selection on development data is not an independent confirmatory test.
+
+Neural ablations retrain the hybrid with identity adjacency, spectral-only input
+and log-absolute features. The three main neural architectures also serve as
+spatial/temporal comparisons. This prototype does not claim to apply ComBat to
+individual temporal windows. Medication-score Spearman associations use FEP
+participants only. Subgroup metrics require at least ten participants and both
+classes. Neither establishes medication causality or subgroup fairness.
+
+## Sources for implementation details
+
+- [PyTorch variable-length sequences](https://docs.pytorch.org/docs/stable/generated/torch.nn.utils.rnn.pack_padded_sequence.html)
+- [PyTorch binary loss and positive-class weighting](https://docs.pytorch.org/docs/stable/generated/torch.nn.BCEWithLogitsLoss.html)
+- [MNE ICLabel requirements](https://mne.tools/mne-icalabel/stable/generated/api/mne_icalabel.iclabel.iclabel_label_components.html)
+- [NEMAR Task 1](https://nemar.org/dataset/on003944) and [Task 2](https://nemar.org/dataset/on003947)

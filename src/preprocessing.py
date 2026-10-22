@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -150,7 +151,7 @@ def preprocess_subject(
     destination = Path(output_path)
     if not force and artifact_is_current(destination, cfg_hash):
         with np.load(destination, allow_pickle=False) as data:
-            return {
+            cached = {
                 "status": "skipped",
                 "qc_pass": bool(data["qc_pass"].item()),
                 "exclusion_reason": str(data["exclusion_reason"].item()),
@@ -160,6 +161,8 @@ def preprocess_subject(
                 "n_ica_excluded": len(data["ica_excluded"]),
                 "artifact_path": str(destination),
             }
+        if not cached["exclusion_reason"].startswith(("preprocessing_error:", "missing_brainvision_header")):
+            return cached
 
     bands = list(settings["bands"])
     vhdr_path = Path(str(record["vhdr_path"]))
@@ -171,9 +174,17 @@ def preprocess_subject(
     mne.set_log_level("WARNING")
     try:
         raw = mne.io.read_raw_brainvision(vhdr_path, preload=False, verbose="ERROR")
+        supplied_types = json.loads(record.get("channel_types", "{}") or "{}")
+        # The released EEGLAB-exported headers use EEG001..EEG064, while
+        # channels.tsv supplies electrode names in recording order (BIDS).
+        generic = all(re.fullmatch(r"(?:EEG|EOG|ECG)0*" + str(i), name) is not None
+                      for i, name in enumerate(raw.ch_names, start=1))
+        if generic:
+            if len(supplied_types) != len(raw.ch_names):
+                raise ValueError("channels.tsv count differs from generic BrainVision header")
+            raw.rename_channels(dict(zip(raw.ch_names, supplied_types)))
         rename = {name: canonical_channel_name(name) for name in raw.ch_names}
         raw.rename_channels(rename)
-        supplied_types = json.loads(record.get("channel_types", "{}") or "{}")
         type_mapping = {}
         for name in raw.ch_names:
             kind = str(supplied_types.get(name, "")).upper()
@@ -195,8 +206,12 @@ def preprocess_subject(
         notch_frequency = float(settings["notch_frequency"])
         if notch_frequency < raw.info["sfreq"] / 2.0:
             raw.notch_filter([notch_frequency], picks="eeg", phase="zero")
-        raw.filter(float(settings["l_freq"]), float(settings["h_freq"]), picks="eeg", phase="zero")
         raw.resample(float(settings["target_sfreq"]))
+        # Fit and label ICA on 1–100 Hz as recommended by ICLabel. The final
+        # model input remains 1–40 Hz; both copies share channels and reference.
+        ica_raw = raw.copy()
+        ica_raw.filter(float(settings["l_freq"]), float(settings["ica_h_freq"]), picks="eeg", phase="zero")
+        raw.filter(float(settings["l_freq"]), float(settings["h_freq"]), picks="eeg", phase="zero")
 
         eeg_data = raw.get_data(picks=list(common_channels))
         bad_report = detect_bad_channels(eeg_data, raw.info["sfreq"], settings)
@@ -208,15 +223,18 @@ def preprocess_subject(
             _save_artifact(destination, payload)
             return {"status": "failed", "qc_pass": False, "exclusion_reason": reason, "artifact_path": str(destination)}
         raw.info["bads"] = bad_channels
+        ica_raw.info["bads"] = bad_channels
         if bad_channels:
             raw.interpolate_bads(reset_bads=True)
+            ica_raw.interpolate_bads(reset_bads=True)
 
         # ICLabel is designed for common-average referenced data and extended
         # Infomax ICA. The reference remains in place after artifact removal.
         raw.set_eeg_reference("average", projection=False, verbose="ERROR")
+        ica_raw.set_eeg_reference("average", projection=False, verbose="ERROR")
         ica_excluded: list[int] = []
         n_components = _ica_component_count(
-            raw.get_data(picks=list(common_channels)),
+            ica_raw.get_data(picks=list(common_channels)),
             float(settings["ica_variance_fraction"]),
             int(settings["ica_max_components"]),
         )
@@ -227,12 +245,12 @@ def preprocess_subject(
             random_state=int(config["project"]["seed"]),
             max_iter="auto",
         )
-        fit_raw = raw.copy()
+        fit_raw = ica_raw.copy()
         fit_seconds = float(settings["ica_fit_max_seconds"])
         if fit_raw.times[-1] > fit_seconds:
             fit_raw.crop(tmin=0.0, tmax=fit_seconds, include_tmax=False)
         ica.fit(fit_raw, picks=list(common_channels), decim=2, verbose="ERROR")
-        component_labels = label_components(raw, ica, method="iclabel")
+        component_labels = label_components(ica_raw, ica, method="iclabel")
         ica_labels = [str(label) for label in component_labels["labels"]]
         ica_probabilities = np.asarray(component_labels["y_pred_proba"], dtype=float)
         rejected_labels = set(settings["iclabel_exclude_labels"])
@@ -264,7 +282,7 @@ def preprocess_subject(
         windows = epochs.get_data(copy=False)
         mask, window_report = valid_window_mask(windows, settings)
         valid = windows[mask]
-        n_total = len(windows)
+        n_total = len(epochs.selection) + sum(bool(reason) for reason in epochs.drop_log)
         min_count = int(settings["min_valid_windows"])
         min_fraction = float(settings["min_valid_fraction"])
         qc_pass = len(valid) >= min_count and (len(valid) / max(1, n_total)) >= min_fraction
@@ -303,7 +321,7 @@ def preprocess_subject(
             "bands": np.asarray(band_names),
             "entropy_names": np.asarray(entropy_names),
             "statistical_names": np.asarray(statistical_names),
-            "valid_window_indices": np.flatnonzero(mask).astype(np.int32),
+            "valid_window_indices": epochs.selection[mask].astype(np.int32),
             "qc_pass": np.asarray(qc_pass),
             "exclusion_reason": np.asarray(reason),
             "n_total_windows": np.asarray(n_total),
@@ -353,8 +371,11 @@ def preprocess_manifest(
     root = Path(artifact_root)
     for index in selected_indices:
         record = updated.loc[index].to_dict()
+        print(f"Preprocessing {record['cohort']}/{record['participant_id']}", flush=True)
         destination = root / record["cohort"] / f"{record['participant_id']}.npz"
         report = preprocess_subject(record, config, common_channels, destination, force=force)
+        for count in ("n_total_windows", "n_valid_windows", "n_bad_channels", "n_ica_excluded"):
+            report.setdefault(count, 0)
         report.update({"participant_id": record["participant_id"], "cohort": record["cohort"]})
         reports.append(report)
         updated.at[index, "artifact_path"] = str(destination)
