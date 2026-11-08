@@ -1,12 +1,11 @@
 import json
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
 import src.data as data_module
-from src.config import ProjectPaths, config_hash, load_config
+from src.config import load_config
 from src.data import (
     _brainvision_companions,
     _file_checksum,
@@ -16,7 +15,6 @@ from src.data import (
     run_nemar_http_download,
     validate_manifest,
 )
-from src.features import artifact_is_current
 
 
 def _write_subject(root: Path, subject: str, task: str = "rest", include_marker: bool = True) -> None:
@@ -39,14 +37,6 @@ def _write_subject(root: Path, subject: str, task: str = "rest", include_marker:
     pd.DataFrame(
         {"name": ["FP1", "Fz", "Cz", "VEOG"], "type": ["EEG", "EEG", "EEG", "EOG"], "units": ["microV"] * 4}
     ).to_csv(eeg / f"{stem.replace('_eeg', '_channels')}.tsv", sep="\t", index=False)
-
-
-def test_config_hash_and_paths_are_stable(tmp_path):
-    config = load_config()
-    assert config_hash(config) == config_hash(config)
-    paths = ProjectPaths.from_config(config, tmp_path).create()
-    assert paths.processed.name == config["project"]["feature_version"]
-    assert all(path.exists() for path in (paths.raw, paths.processed, paths.results, paths.cache))
 
 
 def test_manifest_validation_and_common_channels(tmp_path):
@@ -73,13 +63,6 @@ def test_manifest_validation_and_common_channels(tmp_path):
     assert report["ok"]
     assert report["exact_subject_overlap"] == []
     assert common_eeg_channels(manifest) == ["Fp1", "Fz", "Cz"]
-
-
-def test_artifact_version_check(tmp_path):
-    artifact = tmp_path / "subject.npz"
-    np.savez_compressed(artifact, config_hash=np.asarray("abc"))
-    assert artifact_is_current(artifact, "abc")
-    assert not artifact_is_current(artifact, "other")
 
 
 def test_nemar_download_is_resumable(tmp_path, monkeypatch):

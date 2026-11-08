@@ -50,6 +50,7 @@ Every accepted subject has tensors `(windows, electrodes, features)`:
 | `x_log_absolute` | log10 absolute power in the same bands |
 | `x_entropy` | normalized spectral entropy |
 | `x_statistical` | variance, RMS, peak-to-peak, skewness, excess kurtosis |
+| `x_connectivity` | participant-level debiased squared wPLI matrices for delta, theta, alpha and beta |
 
 The primary `proposal` representation concatenates relative power, entropy and
 statistics (10 features per electrode). Classical models average all valid
@@ -59,10 +60,21 @@ replaces relative power with log-absolute power. Original window indices are
 retained. No diagnosis, age, sex or acquisition identifier enters primary EEG
 prediction. Missing/non-finite neural tensors are rejected, not silently filled.
 
+The `connectivity` representation derives 44 compact participant-level features
+from the four wPLI matrices. Each band contributes mean and standard deviation
+of edge weight, weighted global efficiency, characteristic path length,
+weighted clustering, and normalized strength for frontal, frontocentral,
+central, temporal, parietal and occipital regions. `proposal_connectivity`
+combines these features with the 500 proposal features. The full edge matrices
+are retained in subject artifacts but the 4,900 individual edges do not enter
+the classical models. This avoids an unstable edge-wise feature expansion in
+the small development cohort.
+
 The proposal diagram's 10-second windows and single train/validation/test split
 are not the executable defaults: this prototype retains the previously agreed
 5-second windows and repeated nested CV. Document that adaptation explicitly.
-Graph edges use electrode geometry, not learned functional connectivity.
+The existing neural GNN still uses electrode geometry. The wPLI matrices and
+their compact summaries provide a separate functional-connectivity analysis.
 
 ## Models
 

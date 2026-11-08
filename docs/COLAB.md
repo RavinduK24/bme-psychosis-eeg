@@ -21,7 +21,7 @@
 7. Optionally run the development-only `BME_neural_ablations.ipynb`.
 8. Run `BME_model_comparison.ipynb` to freeze development selection.
 9. Set `RUN_EXTERNAL=True` in `BME_external_validation.ipynb` once all locks
-   exist. Read CSV tables and figures under `results/v3/comparison/prototype_v1`.
+   exist. Read CSV tables and figures under `results/v4/comparison/prototype_v1`.
 
 No four-participant classifier smoke result should be presented as validation.
 The four-person smoke is for preprocessing only; neural training requires enough

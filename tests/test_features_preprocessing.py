@@ -5,7 +5,9 @@ import pytest
 from src.config import load_config
 from src.features import (
     aggregate_subject_artifacts,
+    connectivity_graph_features,
     extract_bandpower,
+    extract_debiased_wpli,
     extract_entropy_and_statistics,
     feature_names,
 )
@@ -37,6 +39,37 @@ def test_entropy_and_statistical_feature_contract():
     assert statistical_names == ["variance_uv2", "rms_uv", "peak_to_peak_uv", "skewness", "kurtosis"]
     assert np.isfinite(entropy).all() and np.isfinite(statistics).all()
     assert np.all((entropy >= 0) & (entropy <= 1))
+
+
+def test_debiased_wpli_and_connectivity_feature_contract():
+    sfreq = 250
+    time = np.arange(0, 5, 1 / sfreq)
+    rng = np.random.default_rng(11)
+    windows = []
+    for _ in range(12):
+        phase = rng.uniform(0, 2 * np.pi)
+        source = np.sin(2 * np.pi * 10 * time + phase)
+        lagged = np.sin(2 * np.pi * 10 * time + phase - np.pi / 3)
+        noise = rng.normal(size=len(time))
+        windows.append(np.stack([source, lagged, noise]))
+    bands = load_config()["preprocessing"]["bands"]
+    matrices, names = extract_debiased_wpli(np.asarray(windows), sfreq, bands)
+    assert matrices.shape == (4, 3, 3)
+    assert names == ["delta", "theta", "alpha", "beta"]
+    assert np.isfinite(matrices).all()
+    assert np.all((matrices >= 0) & (matrices <= 1))
+    assert np.allclose(matrices, matrices.transpose(0, 2, 1))
+    assert np.allclose(np.diagonal(matrices, axis1=1, axis2=2), 0)
+    assert matrices[names.index("alpha"), 0, 1] > 0.95
+    features, feature_names = connectivity_graph_features(
+        matrices,
+        names,
+        ["F3", "F4", "Cz"],
+    )
+    assert features.shape == (44,)
+    assert len(feature_names) == 44
+    assert all(name.endswith("__connectivity") for name in feature_names)
+    assert np.isfinite(features).all()
 
 
 def test_bad_channel_and_window_detection():
@@ -93,6 +126,10 @@ def test_artifact_aggregation_enforces_channel_order_and_finite_tensors(tmp_path
             x_log_absolute=tensor,
             x_entropy=np.full((3, 2, 1), value, dtype=np.float32),
             x_statistical=np.full((3, 2, 5), value, dtype=np.float32),
+            x_connectivity=np.stack([
+                np.asarray([[0.0, value / 2], [value / 2, 0.0]], dtype=np.float32)
+                for _ in range(4)
+            ]),
             channels=np.asarray(channels),
             bands=np.asarray(["delta", "theta", "alpha", "beta"]),
             entropy_names=np.asarray(["spectral_entropy"]),
@@ -108,6 +145,7 @@ def test_artifact_aggregation_enforces_channel_order_and_finite_tensors(tmp_path
     assert len(table.filter(like="__rel").columns) == 8
     assert len(table.filter(like="__entropy").columns) == 2
     assert len(table.filter(like="__stat").columns) == 10
+    assert len(table.filter(like="__connectivity").columns) == 44
     assert np.isfinite(table.filter(regex="__(rel|logabs)$").to_numpy()).all()
     write(cohort / "sub-2.npz", ["Cz", "Fz"])
     with pytest.raises(ValueError, match="schema mismatch"):

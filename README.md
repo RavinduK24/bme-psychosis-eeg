@@ -35,8 +35,8 @@ In Colab, mount Google Drive and set `project.drive_root` in
 ```text
 MyDrive/bme-psychosis-eeg/
   raw/          # immutable NEMAR/OpenNeuro BIDS datasets
-  processed/v3/ # proposal-aligned subject artifacts and manifests
-  results/v3/   # models, predictions, statistics and figures
+  processed/v4/ # proposal and connectivity subject artifacts and manifests
+  results/v4/   # models, predictions, statistics and figures
   cache/
 ```
 
@@ -81,7 +81,9 @@ backend is recommended for Colab and Google Drive.
 - Five-second windows retain a reusable temporal representation, but baseline
   models average them so every participant contributes exactly one independent
   sample. The proposal-aligned feature set combines relative band power,
-  normalized spectral entropy, and compact time-domain statistics.
+  normalized spectral entropy, and compact time-domain statistics. A separate
+  connectivity family uses debiased squared wPLI in delta, theta, alpha and beta
+  with compact global and regional graph summaries.
 - Preprocessing applies a 60 Hz notch, 1-40 Hz bandpass, 250 Hz resampling,
   automatic bad-channel interpolation, average reference, and deterministic
   extended-Infomax ICA with ICLabel on a 1–100 Hz copy. The four-subject smoke test is selected
@@ -115,7 +117,7 @@ Inner folds select hidden size and early-stop epochs; outer folds remain held ou
 Completed outer folds resume from Drive. Neural explanations use integrated
 gradients; the classical workflow retains SHAP. Both report rank and top-feature
 stability. Frozen neural checkpoints and result hashes are stored under
-`results/v3/neural/prototype_v1`.
+`results/v4/neural/prototype_v1`.
 
 The existing tests remain in the repository. New prototype verification uses
 temporary synthetic-data checks, removed after development. Real EEG results

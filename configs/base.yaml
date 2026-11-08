@@ -1,11 +1,11 @@
 project:
   name: bme-psychosis-eeg
   seed: 2026
-  feature_version: v3
+  feature_version: v4
   drive_root: /content/drive/MyDrive/bme-psychosis-eeg
   download_backend: http
-  raw_root: null  # Optional folder containing on003944 and on003947 (e.g. local data/)
-  materialize_local_annex: false  # Local notebooks enable a regular-file cache view.
+  raw_root: outputs/cache/materialized_raw
+  materialize_local_annex: false
 
 datasets:
   development:

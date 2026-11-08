@@ -95,6 +95,9 @@ def _feature_columns(table: pd.DataFrame, feature_set: str) -> list[str]:
         "log_absolute": ("__logabs",),
         "proposal": ("__rel", "__entropy", "__stat"),
         "proposal_log_absolute": ("__logabs", "__entropy", "__stat"),
+        "connectivity": ("__connectivity",),
+        "proposal_connectivity": ("__rel", "__entropy", "__stat", "__connectivity"),
+        "proposal_log_absolute_connectivity": ("__logabs", "__entropy", "__stat", "__connectivity"),
     }
     if feature_set not in suffixes:
         raise ValueError(f"Unknown feature set: {feature_set}")
@@ -303,7 +306,10 @@ def run_baselines(
 
     if include_ablations:
         ablation_rows = []
-        log_feature_set = "proposal_log_absolute" if feature_set == "proposal" else "log_absolute"
+        log_feature_set = {
+            "proposal": "proposal_log_absolute",
+            "proposal_connectivity": "proposal_log_absolute_connectivity",
+        }.get(feature_set, "log_absolute")
         log_columns = _feature_columns(development, log_feature_set)
         for label, ablation_columns in [("log_absolute", log_columns)] + [
             (f"without_{band}", [column for column in columns if f"__{band}__" not in column])
@@ -544,7 +550,10 @@ def build_parser() -> argparse.ArgumentParser:
     preprocess.add_argument("--limit", type=int, default=None)
     preprocess.add_argument("--force", action="store_true")
     baseline = subcommands.add_parser("baseline")
-    feature_sets = ["proposal", "proposal_log_absolute", "relative", "log_absolute"]
+    feature_sets = [
+        "proposal", "proposal_log_absolute", "relative", "log_absolute",
+        "connectivity", "proposal_connectivity", "proposal_log_absolute_connectivity",
+    ]
     baseline.add_argument("--feature-set", choices=feature_sets, default="proposal")
     baseline.add_argument("--skip-shap", action="store_true")
     baseline.add_argument("--skip-ablations", action="store_true")

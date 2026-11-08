@@ -21,6 +21,7 @@ from .features import (
     STATISTICAL_FEATURE_NAMES,
     artifact_is_current,
     extract_bandpower,
+    extract_debiased_wpli,
     extract_entropy_and_statistics,
 )
 
@@ -116,6 +117,7 @@ def _failure_payload(
         "x_relative": np.empty(shape, dtype=np.float32),
         "x_entropy": np.empty((0, len(channels), len(ENTROPY_FEATURE_NAMES)), dtype=np.float32),
         "x_statistical": np.empty((0, len(channels), len(STATISTICAL_FEATURE_NAMES)), dtype=np.float32),
+        "x_connectivity": np.empty((len(bands), len(channels), len(channels)), dtype=np.float32),
         "channels": np.asarray(channels),
         "bands": np.asarray(bands),
         "entropy_names": np.asarray(ENTROPY_FEATURE_NAMES),
@@ -303,6 +305,15 @@ def preprocess_subject(
                 overlap_fraction=float(settings["welch_overlap_fraction"]),
                 frequency_range=(float(settings["l_freq"]), float(settings["h_freq"])),
             )
+            x_connectivity, connectivity_bands = extract_debiased_wpli(
+                valid,
+                raw.info["sfreq"],
+                settings["bands"],
+                segment_seconds=float(settings["welch_segment_seconds"]),
+                overlap_fraction=float(settings["welch_overlap_fraction"]),
+            )
+            if connectivity_bands != band_names:
+                raise ValueError("Connectivity and power band order differs")
         else:
             band_names = bands
             empty_shape = (0, len(common_channels), len(bands))
@@ -312,11 +323,13 @@ def preprocess_subject(
             statistical_names = list(STATISTICAL_FEATURE_NAMES)
             x_entropy = np.empty((0, len(common_channels), len(entropy_names)), dtype=np.float32)
             x_statistical = np.empty((0, len(common_channels), len(statistical_names)), dtype=np.float32)
+            x_connectivity = np.empty((len(bands), len(common_channels), len(common_channels)), dtype=np.float32)
         payload = {
             "x_log_absolute": x_log_absolute,
             "x_relative": x_relative,
             "x_entropy": x_entropy,
             "x_statistical": x_statistical,
+            "x_connectivity": x_connectivity,
             "channels": np.asarray(common_channels),
             "bands": np.asarray(band_names),
             "entropy_names": np.asarray(entropy_names),
