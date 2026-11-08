@@ -56,6 +56,7 @@ python -m src.train --root outputs manifest
 python -m src.train --root outputs preprocess --limit 4
 python -m src.train --root outputs preprocess
 python -m src.train --root outputs baseline
+python -m src.train --root outputs baseline --feature-set proposal --model logistic_regression
 python -m src.train --root outputs neural gru
 python -m src.train --root outputs neural gnn
 python -m src.train --root outputs neural gnn_gru

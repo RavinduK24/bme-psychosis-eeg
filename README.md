@@ -108,6 +108,13 @@ orchestrate it. Result directories contain predictions, bootstrap draws,
 statistics, SHAP arrays/rankings, plots, locked models, and the configuration
 hash needed to identify the exact run.
 
+For an exploratory development-only run of one classical model, pass
+`--model`, for example `python -m src.train --root outputs baseline
+--feature-set proposal --model logistic_regression`. Individual results are
+saved under `results/v4/baseline_individual/`; only the complete baseline run
+performs model selection, creates locked models, and authorizes external
+evaluation.
+
 ## Neural models
 
 The GNN uses a fixed nearest-electrode geometry graph, implemented in ordinary

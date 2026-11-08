@@ -1,0 +1,6 @@
+{
+  "selected_model": "gaussian_process",
+  "selection_metric": "roc_auc",
+  "simplicity_tolerance_auc": 0.02,
+  "feature_set": "proposal"
+}

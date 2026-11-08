@@ -59,6 +59,17 @@ from .models import (
 from .preprocessing import preprocess_manifest, runtime_metadata
 
 
+BASELINE_MODEL_NAMES = (
+    "dummy",
+    "logistic_regression",
+    "linear_svm",
+    "rbf_svm",
+    "gaussian_process",
+    "random_forest",
+    "xgboost",
+)
+
+
 def _json_default(value: Any) -> Any:
     if isinstance(value, (np.integer, np.floating)):
         return value.item()
@@ -181,6 +192,77 @@ def _save_nested_result(result: Any, directory: Path) -> None:
     result.predictions.to_parquet(directory / "oof_predictions.parquet", index=False)
     result.fold_metrics.to_csv(directory / "fold_metrics.csv", index=False)
     result.summary.to_csv(directory / "model_summary.csv", index=False)
+
+
+def run_baseline_model(
+    config: Mapping[str, Any],
+    paths: ProjectPaths,
+    model_name: str,
+    *,
+    feature_set: str = "proposal",
+) -> dict[str, Any]:
+    """Evaluate and save one development-cohort baseline independently.
+
+    Individual runs are exploratory checkpoints. They never create locked
+    models or authorize external-cohort evaluation; the complete baseline run
+    remains the only path that performs model selection and locking.
+    """
+    registry = build_model_registry(config)
+    if model_name not in registry:
+        raise ValueError(f"Unknown baseline model: {model_name}")
+    output_dir = paths.results / "baseline_individual" / feature_set / model_name
+    completed = output_dir / "development_complete.json"
+    if completed.exists():
+        saved = json.loads(completed.read_text(encoding="utf-8"))
+        if saved["config_hash"] != config_hash(config):
+            raise RuntimeError("Individual baseline results use different settings; preserve them and use a new result root")
+        return {
+            "model": model_name,
+            "summary": pd.read_csv(output_dir / "model_summary.csv"),
+            "baseline_dir": output_dir,
+            "status": "already_complete",
+        }
+
+    table = pd.read_parquet(paths.processed / "features_subject.parquet")
+    _require_processed_coverage(table, config, ["development"])
+    development = table.loc[
+        (table["cohort"] == config["datasets"]["development"]["openneuro_id"])
+        & table["qc_pass"].astype(bool)
+    ].reset_index(drop=True)
+    columns = _feature_columns(development, feature_set)
+    X = development[columns]
+    y = development["label"].astype(int)
+    metadata = development[
+        [column for column in ("participant_id", "cohort", "acquisition", "age", "sex", "medication_cpz") if column in development]
+    ]
+    result = nested_cv_evaluate(X, y, metadata, registry, config, model_names=[model_name])
+    _save_nested_result(result, output_dir)
+    samples = bootstrap_oof_predictions(
+        result.predictions,
+        config["validation"]["bootstrap_resamples"],
+        config["project"]["seed"],
+    )
+    samples.to_parquet(output_dir / "internal_bootstrap.parquet", index=False)
+    samples.drop(columns="bootstrap_draw").quantile([0.025, 0.975]).T.to_csv(
+        output_dir / "internal_intervals.csv"
+    )
+    _write_result_metadata(config, output_dir, feature_set, columns)
+    _write_json(
+        {
+            "config_hash": config_hash(config),
+            "model": model_name,
+            "feature_set": feature_set,
+            "status": "complete",
+            "external_evaluation_authorized": False,
+        },
+        completed,
+    )
+    return {
+        "model": model_name,
+        "summary": result.summary,
+        "baseline_dir": output_dir,
+        "status": "complete",
+    }
 
 
 def _aggregate_repeated_shap(values: np.ndarray, index_table: pd.DataFrame) -> np.ndarray:
@@ -555,6 +637,7 @@ def build_parser() -> argparse.ArgumentParser:
         "connectivity", "proposal_connectivity", "proposal_log_absolute_connectivity",
     ]
     baseline.add_argument("--feature-set", choices=feature_sets, default="proposal")
+    baseline.add_argument("--model", choices=BASELINE_MODEL_NAMES, default=None)
     baseline.add_argument("--skip-shap", action="store_true")
     baseline.add_argument("--skip-ablations", action="store_true")
     external = subcommands.add_parser("external")
@@ -578,15 +661,21 @@ def main(argv: Sequence[str] | None = None) -> None:
         _, report = run_preprocessing(config, paths, limit=args.limit, force=args.force)
         print(report.to_string(index=False))
     elif args.command == "baseline":
-        output = run_baselines(
-            config,
-            paths,
-            feature_set=args.feature_set,
-            include_shap=not args.skip_shap,
-            include_ablations=not args.skip_ablations,
-        )
+        if args.model:
+            output = run_baseline_model(config, paths, args.model, feature_set=args.feature_set)
+        else:
+            output = run_baselines(
+                config,
+                paths,
+                feature_set=args.feature_set,
+                include_shap=not args.skip_shap,
+                include_ablations=not args.skip_ablations,
+            )
         print(output["summary"].to_string(index=False))
-        print(f"Selected model: {output['selected_model']}")
+        if args.model:
+            print(f"Saved individual model: {output['baseline_dir']}")
+        else:
+            print(f"Selected model: {output['selected_model']}")
     elif args.command == "external":
         output = run_external_validation(config, paths, feature_set=args.feature_set)
         print(output["metrics"].to_string(index=False))

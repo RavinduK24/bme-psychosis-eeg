@@ -17,7 +17,11 @@ from src.evaluation import (
 )
 from src.explain import heldout_shap
 from src.harmonization import CombatHarmonizer
-from src.models import build_model_registry
+from src.models import (
+    BalancedGaussianProcessClassifier,
+    BalancedSampleWeightClassifier,
+    build_model_registry,
+)
 
 
 def _synthetic():
@@ -35,6 +39,16 @@ def _synthetic():
         }
     )
     return X, pd.Series(y), metadata
+
+
+def test_fold_local_balancing_for_gaussian_process_and_weighted_estimators():
+    X = np.arange(30, dtype=float).reshape(10, 3)
+    y = np.asarray([0, 0, 0, 0, 0, 0, 0, 1, 1, 1])
+    gaussian = BalancedGaussianProcessClassifier(random_state=7, optimizer=None).fit(X, y)
+    assert gaussian.training_class_counts_ == {0: 7, 1: 7}
+    weighted = BalancedSampleWeightClassifier(LogisticRegression()).fit(X, y)
+    totals = list(weighted.sample_weight_class_totals_.values())
+    assert totals[0] == pytest.approx(totals[1])
 
 
 def test_repeated_splits_are_deterministic_and_disjoint():

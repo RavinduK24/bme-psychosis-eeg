@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 from src.config import ProjectPaths, load_config
-from src.train import run_baselines, run_external_validation
+from src.train import run_baseline_model, run_baselines, run_external_validation
 
 
 def test_synthetic_baseline_and_external_smoke(tmp_path):
@@ -63,6 +63,13 @@ def test_synthetic_baseline_and_external_smoke(tmp_path):
             row.update(dict(zip(absolute, np.log10(np.abs(values) + 1.0))))
             rows.append(row)
     pd.DataFrame(rows).to_parquet(paths.processed / "features_subject.parquet", index=False)
+
+    individual = run_baseline_model(config, paths, "dummy", feature_set="relative")
+    assert individual["status"] == "complete"
+    assert individual["summary"].iloc[0]["model"] == "dummy"
+    assert (individual["baseline_dir"] / "development_complete.json").exists()
+    repeated_individual = run_baseline_model(config, paths, "dummy", feature_set="relative")
+    assert repeated_individual["status"] == "already_complete"
 
     baseline = run_baselines(
         config,

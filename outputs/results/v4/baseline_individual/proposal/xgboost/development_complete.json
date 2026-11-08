@@ -1,0 +1,7 @@
+{
+  "config_hash": "0c24b7097a57fb13",
+  "model": "xgboost",
+  "feature_set": "proposal",
+  "status": "complete",
+  "external_evaluation_authorized": false
+}

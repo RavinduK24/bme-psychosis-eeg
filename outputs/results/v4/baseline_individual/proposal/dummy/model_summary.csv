@@ -1,0 +1,2 @@
+model,roc_auc,balanced_accuracy,sensitivity,specificity,precision,f1,brier,tn,fp,fn,tp,threshold,decision_source
+dummy,0.5942028985507247,0.5077639751552795,0.9285714285714286,0.08695652173913043,0.65,0.7647058823529411,0.24923076923076928,2,21,3,39,0.8,outer_fold_threshold_votes

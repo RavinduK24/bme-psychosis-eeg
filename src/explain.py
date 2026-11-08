@@ -20,6 +20,8 @@ def _pipeline_parts(estimator: Any, X: pd.DataFrame | np.ndarray) -> tuple[Any, 
         transformer = estimator[:-1]
         model = estimator.steps[-1][1]
         transformed = transformer.transform(X)
+        if hasattr(model, "estimator_"):
+            model = model.estimator_
         return model, np.asarray(transformed)
     return estimator, np.asarray(X)
 

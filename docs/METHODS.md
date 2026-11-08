@@ -84,8 +84,8 @@ their compact summaries provide a separate functional-connectivity analysis.
 | Logistic regression | L2, balanced class weights |
 | Linear / RBF SVM | Standardized participant features, training-only probability fitting |
 | Random forest | Balanced weights, shallow-depth/min-leaf grid |
-| XGBoost | Small depth/tree/learning-rate grid |
-| Gaussian process | Fixed RBF length-scale candidates |
+| XGBoost | Small depth/tree/learning-rate grid with fold-local balanced sample weights |
+| Gaussian process | Fixed RBF length-scale candidates with deterministic fold-local minority oversampling |
 | GRU | Flatten electrode features per window → one GRU → dropout → logit |
 | GNN | Mean windows → two GCN layers → mean electrode pooling → logit |
 | GNN+GRU | Two GCN layers per window → electrode pooling → GRU → logit |
@@ -115,6 +115,10 @@ inner folds. Diagnosis × acquisition stratification is used when counts permit;
 otherwise diagnosis stratification is used. Participants never cross folds.
 
 Classical imputation/scaling/model selection occurs inside inner training folds.
+Class balancing is also fitted inside each training fold: weighted classical
+models compute balanced weights from that fold, while the Gaussian process
+oversamples only its fold's minority participants to match the majority count.
+Validation and external participants are never resampled.
 Neural scaling is fitted independently in each inner training fold. Hidden size
 is selected by inner OOF AUC, epochs by the median inner-fold early-stop epoch.
 The outer refit uses that fixed epoch count and does not inspect outer labels.
