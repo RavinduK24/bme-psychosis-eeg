@@ -67,6 +67,8 @@ BASELINE_MODEL_NAMES = (
     "gaussian_process",
     "random_forest",
     "xgboost",
+    "paper_svm",
+    "paper_ann",
 )
 
 
@@ -109,6 +111,8 @@ def _feature_columns(table: pd.DataFrame, feature_set: str) -> list[str]:
         "connectivity": ("__connectivity",),
         "proposal_connectivity": ("__rel", "__entropy", "__stat", "__connectivity"),
         "proposal_log_absolute_connectivity": ("__logabs", "__entropy", "__stat", "__connectivity"),
+        "paper_raw": ("__paper_raw",),
+        "paper_cissa": ("__paper_cissa",),
     }
     if feature_set not in suffixes:
         raise ValueError(f"Unknown feature set: {feature_set}")
@@ -116,6 +120,29 @@ def _feature_columns(table: pd.DataFrame, feature_set: str) -> list[str]:
     if not columns:
         raise ValueError(f"No {feature_set} feature columns found")
     return columns
+
+
+def _save_fold_selected_features(result: Any, columns: Sequence[str], directory: Path) -> None:
+    """Persist fold-local LASSO choices using the original feature names."""
+    rows: list[dict[str, Any]] = []
+    for fitted in result.fitted_folds:
+        selector = getattr(fitted["estimator"], "named_steps", {}).get("selector")
+        if selector is None:
+            continue
+        for index in selector.get_support(indices=True):
+            rows.append(
+                {
+                    "model": fitted["model"], "repeat": fitted["repeat"], "fold": fitted["fold"],
+                    "feature_index": int(index), "feature": str(columns[index]),
+                    "lasso_coefficient": float(selector.coefficients_[index]),
+                }
+            )
+    selected = pd.DataFrame(rows)
+    selected.to_csv(directory / "selected_features.csv", index=False)
+    if not selected.empty:
+        selected.groupby(["model", "repeat", "fold"], as_index=False).size().rename(
+            columns={"size": "n_selected"}
+        ).to_csv(directory / "selected_feature_counts.csv", index=False)
 
 
 def _require_processed_coverage(
@@ -207,7 +234,14 @@ def run_baseline_model(
     models or authorize external-cohort evaluation; the complete baseline run
     remains the only path that performs model selection and locking.
     """
-    registry = build_model_registry(config)
+    paper_feature_set = feature_set in {"paper_raw", "paper_cissa"}
+    if model_name in {"paper_svm", "paper_ann"} and not paper_feature_set:
+        raise ValueError("paper_svm and paper_ann require paper_raw or paper_cissa features")
+    registry = build_model_registry(
+        config,
+        feature_selection=paper_feature_set,
+        include_paper_models=True,
+    )
     if model_name not in registry:
         raise ValueError(f"Unknown baseline model: {model_name}")
     output_dir = paths.results / "baseline_individual" / feature_set / model_name
@@ -237,6 +271,8 @@ def run_baseline_model(
     ]
     result = nested_cv_evaluate(X, y, metadata, registry, config, model_names=[model_name])
     _save_nested_result(result, output_dir)
+    if paper_feature_set:
+        _save_fold_selected_features(result, columns, output_dir)
     samples = bootstrap_oof_predictions(
         result.predictions,
         config["validation"]["bootstrap_resamples"],
@@ -441,6 +477,8 @@ def run_external_validation(
     *,
     feature_set: str = "proposal",
 ) -> dict[str, Any]:
+    if feature_set in {"paper_raw", "paper_cissa"}:
+        raise ValueError("Paper-derived feature sets are development-only exploratory runs and cannot authorize external evaluation")
     table = pd.read_parquet(paths.processed / "features_subject.parquet")
     _require_processed_coverage(table, config, ["development", "external"])
     development = table.loc[(table["cohort"] == "ds003944") & table["qc_pass"].astype(bool)].reset_index(drop=True)
@@ -635,17 +673,21 @@ def build_parser() -> argparse.ArgumentParser:
     feature_sets = [
         "proposal", "proposal_log_absolute", "relative", "log_absolute",
         "connectivity", "proposal_connectivity", "proposal_log_absolute_connectivity",
+        "paper_raw", "paper_cissa",
     ]
     baseline.add_argument("--feature-set", choices=feature_sets, default="proposal")
     baseline.add_argument("--model", choices=BASELINE_MODEL_NAMES, default=None)
     baseline.add_argument("--skip-shap", action="store_true")
     baseline.add_argument("--skip-ablations", action="store_true")
     external = subcommands.add_parser("external")
-    external.add_argument("--feature-set", choices=feature_sets, default="proposal")
+    external.add_argument("--feature-set", choices=[item for item in feature_sets if item not in {"paper_raw", "paper_cissa"}], default="proposal")
     neural = subcommands.add_parser("neural")
     neural.add_argument("architecture", choices=["gru", "gnn", "gnn_gru"])
     neural.add_argument("--external", action="store_true")
     neural.add_argument("--skip-explanations", action="store_true")
+    raw_neural = subcommands.add_parser("raw-neural")
+    raw_neural.add_argument("architecture", choices=["eegnet", "cnn", "tcn"])
+    raw_neural.add_argument("--external", action="store_true")
     return parser
 
 
@@ -661,6 +703,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         _, report = run_preprocessing(config, paths, limit=args.limit, force=args.force)
         print(report.to_string(index=False))
     elif args.command == "baseline":
+        if not args.model and args.feature_set in {"paper_raw", "paper_cissa"}:
+            parser.error(f"{args.feature_set} is an exploratory individual-model feature set; pass --model")
         if args.model:
             output = run_baseline_model(config, paths, args.model, feature_set=args.feature_set)
         else:
@@ -682,6 +726,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif args.command == "neural":
         from .neural import run_neural, evaluate_neural_external
         result = evaluate_neural_external(config, paths, args.architecture) if args.external else run_neural(config, paths, args.architecture, explain=not args.skip_explanations)
+        print(result.to_string(index=False))
+    elif args.command == "raw-neural":
+        from .raw_neural import evaluate_raw_neural_external, run_raw_neural
+        result = evaluate_raw_neural_external(config, paths, args.architecture) if args.external else run_raw_neural(config, paths, args.architecture)
         print(result.to_string(index=False))
 
 

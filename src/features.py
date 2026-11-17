@@ -15,6 +15,26 @@ from scipy.stats import kurtosis, skew
 
 ENTROPY_FEATURE_NAMES = ["spectral_entropy"]
 STATISTICAL_FEATURE_NAMES = ["variance_uv2", "rms_uv", "peak_to_peak_uv", "skewness", "kurtosis"]
+PAPER_ENTROPY_FEATURE_NAMES = [
+    "shannon_entropy",
+    "log_energy_entropy",
+    "tsallis_q2_entropy",
+    "tsallis_q3_entropy",
+    "renyi_alpha2_entropy",
+    "renyi_alpha3_entropy",
+]
+PAPER_STATISTICAL_FEATURE_NAMES = [
+    "mean_uv", "median_uv", "std_uv", "skewness", "kurtosis", "maximum_uv", "minimum_uv",
+    "first_difference", "normalized_first_difference", "second_difference", "normalized_second_difference",
+    "mean_energy", "mean_teager_energy", "log_root_sequential_variation",
+    "hjorth_activity", "hjorth_mobility", "hjorth_complexity",
+]
+PAPER_FREQUENCY_FEATURE_NAMES = [
+    *[f"ar_{index:02d}" for index in range(1, 11)],
+    "delta_power", "theta_power", "alpha_power", "beta_power", "alpha_theta_ratio",
+]
+PAPER_FEATURE_NAMES = PAPER_ENTROPY_FEATURE_NAMES + PAPER_STATISTICAL_FEATURE_NAMES + PAPER_FREQUENCY_FEATURE_NAMES
+PAPER_CISSA_COMPONENTS = 9
 CONNECTIVITY_GLOBAL_FEATURE_NAMES = [
     "mean_wpli",
     "std_wpli",
@@ -107,6 +127,172 @@ def extract_entropy_and_statistics(
         list(ENTROPY_FEATURE_NAMES),
         list(STATISTICAL_FEATURE_NAMES),
     )
+
+
+def _paper_entropy(values: np.ndarray) -> np.ndarray:
+    """Six amplitude-distribution entropy features used in the ciSSA paper."""
+    epsilon = np.finfo(np.float64).tiny
+    energy = np.square(values)
+    probabilities = energy / np.maximum(energy.sum(axis=-1, keepdims=True), epsilon)
+    log_probabilities = np.log(np.maximum(probabilities, epsilon))
+    shannon = -np.sum(probabilities * log_probabilities, axis=-1)
+    log_energy = np.sum(np.log(np.maximum(energy, epsilon)), axis=-1)
+    tsallis_q2 = (1.0 - np.sum(np.square(probabilities), axis=-1))
+    tsallis_q3 = (1.0 - np.sum(np.power(probabilities, 3.0), axis=-1)) / 2.0
+    renyi_a2 = -np.log(np.maximum(np.sum(np.square(probabilities), axis=-1), epsilon))
+    renyi_a3 = -0.5 * np.log(np.maximum(np.sum(np.power(probabilities, 3.0), axis=-1), epsilon))
+    return np.stack([shannon, log_energy, tsallis_q2, tsallis_q3, renyi_a2, renyi_a3], axis=-1)
+
+
+def _autoregressive_coefficients(values: np.ndarray, order: int = 10) -> np.ndarray:
+    """Return Yule-Walker AR coefficients, vectorized across all EEG signals."""
+    signals = np.asarray(values, dtype=np.float64)
+    if signals.shape[-1] <= order:
+        raise ValueError("AR order must be smaller than the number of samples")
+    epsilon = np.finfo(np.float64).eps
+    centered = signals - signals.mean(axis=-1, keepdims=True)
+    scale = centered.std(axis=-1, keepdims=True)
+    normalized = np.divide(centered, scale, out=np.zeros_like(centered), where=scale > epsilon)
+    spectrum = np.fft.rfft(normalized, n=2 * signals.shape[-1] - 1, axis=-1)
+    autocovariance = np.fft.irfft(np.abs(spectrum) ** 2, n=2 * signals.shape[-1] - 1, axis=-1)[..., :order + 1]
+    autocovariance /= float(signals.shape[-1])
+    indices = np.abs(np.subtract.outer(np.arange(order), np.arange(order)))
+    system = autocovariance[..., indices]
+    system += np.eye(order) * 1e-8
+    coefficients = np.linalg.solve(system, autocovariance[..., 1:, np.newaxis])[..., 0]
+    return np.where(scale > epsilon, coefficients, 0.0)
+
+
+def _paper_frequency_features(
+    values: np.ndarray,
+    sfreq: float,
+    bands: Mapping[str, Sequence[float]],
+    *,
+    segment_seconds: float,
+    overlap_fraction: float,
+) -> np.ndarray:
+    nperseg = min(values.shape[-1], max(8, int(round(segment_seconds * sfreq))))
+    noverlap = min(nperseg - 1, int(round(nperseg * overlap_fraction)))
+    frequencies, psd = welch(values, fs=sfreq, nperseg=nperseg, noverlap=noverlap, axis=-1)
+    powers = []
+    for name in ("delta", "theta", "alpha", "beta"):
+        low, high = map(float, bands[name])
+        mask = (frequencies >= low) & (frequencies <= high if name == "beta" else frequencies < high)
+        powers.append(trapezoid(psd[..., mask], frequencies[mask], axis=-1))
+    band_powers = np.stack(powers, axis=-1)
+    ratio = band_powers[..., 2] / np.maximum(band_powers[..., 1], np.finfo(np.float64).tiny)
+    return np.concatenate([_autoregressive_coefficients(values), band_powers, ratio[..., np.newaxis]], axis=-1)
+
+
+def extract_paper_features(
+    windows: np.ndarray,
+    sfreq: float,
+    bands: Mapping[str, Sequence[float]],
+    *,
+    segment_seconds: float = 2.0,
+    overlap_fraction: float = 0.5,
+) -> tuple[np.ndarray, list[str]]:
+    """Extract the paper's 6 entropy, 17 statistical and 15 frequency features.
+
+    Features are calculated per valid EEG window and channel. Amplitude-derived
+    statistics use microvolts, while AR coefficients are fitted to standardized
+    signals so they are scale invariant.
+    """
+    values = np.asarray(windows, dtype=np.float64)
+    if values.ndim != 3:
+        raise ValueError("windows must have shape (windows, channels, samples)")
+    microvolts = values * 1e6
+    epsilon = np.finfo(np.float64).eps
+    first = np.diff(microvolts, axis=-1)
+    second = np.diff(microvolts, n=2, axis=-1)
+    standard_deviation = np.std(microvolts, axis=-1)
+    first_difference = np.mean(np.abs(first), axis=-1)
+    second_difference = np.mean(np.abs(second), axis=-1)
+    activity = np.var(microvolts, axis=-1)
+    derivative_activity = np.var(first, axis=-1)
+    second_derivative_activity = np.var(second, axis=-1)
+    mobility = np.sqrt(derivative_activity / np.maximum(activity, epsilon))
+    complexity = np.sqrt(second_derivative_activity / np.maximum(derivative_activity, epsilon)) / np.maximum(mobility, epsilon)
+    teager = microvolts[..., 1:-1] ** 2 - microvolts[..., :-2] * microvolts[..., 2:]
+    statistics = np.stack(
+        [
+            np.mean(microvolts, axis=-1), np.median(microvolts, axis=-1), standard_deviation,
+            skew(microvolts, axis=-1, bias=False), kurtosis(microvolts, axis=-1, fisher=True, bias=False),
+            np.max(microvolts, axis=-1), np.min(microvolts, axis=-1),
+            first_difference, first_difference / np.maximum(standard_deviation, epsilon),
+            second_difference, second_difference / np.maximum(standard_deviation, epsilon),
+            np.mean(np.square(microvolts), axis=-1), np.mean(teager, axis=-1),
+            np.log(np.maximum(np.sqrt(np.sum(np.square(first), axis=-1)), epsilon)),
+            activity, mobility, complexity,
+        ],
+        axis=-1,
+    )
+    features = np.concatenate(
+        [_paper_entropy(microvolts), statistics, _paper_frequency_features(values, sfreq, bands, segment_seconds=segment_seconds, overlap_fraction=overlap_fraction)],
+        axis=-1,
+    )
+    features = np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0)
+    if features.shape[-1] != len(PAPER_FEATURE_NAMES):
+        raise RuntimeError("Paper feature extraction produced an unexpected feature count")
+    return features.astype(np.float32), list(PAPER_FEATURE_NAMES)
+
+
+def cissa_components(
+    windows: np.ndarray,
+    *,
+    n_components: int = PAPER_CISSA_COMPONENTS,
+    embedding_length: int | None = None,
+) -> np.ndarray:
+    """Circulant-SSA-inspired, frequency-ordered component reconstruction.
+
+    ciSSA diagonalizes a circulant lag-covariance operator with Fourier vectors.
+    We implement that Fourier reconstruction directly: bins are grouped using the
+    ciSSA embedding-frequency grid, then inverse transformed. Groups partition
+    all real-FFT bins, so components reconstruct every input signal exactly up to
+    floating-point error.
+    """
+    values = np.asarray(windows, dtype=np.float64)
+    if values.ndim != 3:
+        raise ValueError("windows must have shape (windows, channels, samples)")
+    samples = values.shape[-1]
+    length = int(embedding_length or min(samples // 2, 250))
+    if n_components < 2 or length < n_components:
+        raise ValueError("Embedding length must support at least two ciSSA components")
+    spectra = np.fft.rfft(values, axis=-1)
+    bins = np.arange(spectra.shape[-1])
+    # Map each Fourier bin to its ciSSA embedding-grid eigenfrequency, then
+    # group those eigenfrequencies into ordered bands.
+    grid_index = np.minimum(length - 1, np.floor(bins * length / samples).astype(int))
+    group_index = np.minimum(n_components - 1, np.floor(grid_index * n_components / length).astype(int))
+    result = np.empty((*values.shape[:-1], n_components, samples), dtype=np.float64)
+    for component in range(n_components):
+        selected = np.zeros_like(spectra)
+        selected[..., group_index == component] = spectra[..., group_index == component]
+        result[..., component, :] = np.fft.irfft(selected, n=samples, axis=-1)
+    reconstructed = result.sum(axis=-2)
+    if not np.allclose(reconstructed, values, rtol=1e-6, atol=1e-10):
+        raise RuntimeError("ciSSA components do not reconstruct the input windows")
+    return result.astype(np.float32)
+
+
+def extract_paper_cissa_features(
+    windows: np.ndarray,
+    sfreq: float,
+    bands: Mapping[str, Sequence[float]],
+    *,
+    n_components: int = PAPER_CISSA_COMPONENTS,
+    embedding_length: int | None = None,
+    segment_seconds: float = 2.0,
+    overlap_fraction: float = 0.5,
+) -> tuple[np.ndarray, list[str]]:
+    """Extract the paper's feature family for each ciSSA component."""
+    components = cissa_components(windows, n_components=n_components, embedding_length=embedding_length)
+    component_windows = components.reshape(-1, 1, components.shape[-1])
+    extracted, names = extract_paper_features(
+        component_windows, sfreq, bands, segment_seconds=segment_seconds, overlap_fraction=overlap_fraction
+    )
+    output = extracted.reshape(components.shape[0], components.shape[1], components.shape[-2], len(names))
+    return output, names
 
 
 def extract_debiased_wpli(
@@ -328,6 +514,29 @@ def aggregate_subject_artifacts(
                     raise ValueError(f"Non-finite {key} values for {record['participant_id']}")
                 subject_mean = tensor.mean(axis=0).reshape(-1)
                 base.update(dict(zip(feature_names(channels, names, suffix), subject_mean)))
+            if "x_paper_raw" in artifact:
+                paper_names = [str(value) for value in artifact["paper_feature_names"]]
+                raw = np.asarray(artifact["x_paper_raw"])
+                expected_shape = (len(channels), len(paper_names))
+                if raw.ndim != 3 or raw.shape[1:] != expected_shape or raw.shape[0] == 0:
+                    raise ValueError(f"Invalid x_paper_raw tensor shape for {record['participant_id']}: {raw.shape}")
+                if not np.isfinite(raw).all():
+                    raise ValueError(f"Non-finite x_paper_raw values for {record['participant_id']}")
+                raw_names = [f"{channel}__{name}__paper_raw" for channel in channels for name in paper_names]
+                base.update(dict(zip(raw_names, raw.mean(axis=0).reshape(-1))))
+                cissa = np.asarray(artifact["x_paper_cissa"])
+                expected_cissa_shape = (len(channels), PAPER_CISSA_COMPONENTS, len(paper_names))
+                if cissa.ndim != 4 or cissa.shape[1:] != expected_cissa_shape or cissa.shape[0] == 0:
+                    raise ValueError(f"Invalid x_paper_cissa tensor shape for {record['participant_id']}: {cissa.shape}")
+                if not np.isfinite(cissa).all():
+                    raise ValueError(f"Non-finite x_paper_cissa values for {record['participant_id']}")
+                cissa_names = [
+                    f"{channel}__cissa_{component + 1:02d}__{name}__paper_cissa"
+                    for channel in channels
+                    for component in range(PAPER_CISSA_COMPONENTS)
+                    for name in paper_names
+                ]
+                base.update(dict(zip(cissa_names, cissa.mean(axis=0).reshape(-1))))
             connectivity = np.asarray(artifact["x_connectivity"])
             connectivity_values, connectivity_names = connectivity_graph_features(connectivity, bands, channels)
             base.update(dict(zip(connectivity_names, connectivity_values)))
@@ -358,6 +567,11 @@ def save_feature_schema(channels: Sequence[str], bands: Sequence[str], directory
                 "entropy": list(ENTROPY_FEATURE_NAMES),
                 "statistical": list(STATISTICAL_FEATURE_NAMES),
                 "ablation": ["log_absolute_band_power"],
+                "paper": {
+                    "raw_features_per_channel": list(PAPER_FEATURE_NAMES),
+                    "cissa_components": PAPER_CISSA_COMPONENTS,
+                    "cissa_embedding_length": 250,
+                },
             },
             indent=2,
         ),

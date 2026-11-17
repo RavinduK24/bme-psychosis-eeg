@@ -88,5 +88,4 @@ whole-project configuration unless you intend its artifact hash to change.
 
 Raw data, processed arrays, model weights and results are ignored by Git.
 Only source code, configuration, documentation and unexecuted notebooks belong
-in the repository. Existing tests are retained; no new permanent tests are
-required for this student prototype.
+in the repository. The legacy automated test suite has been removed.

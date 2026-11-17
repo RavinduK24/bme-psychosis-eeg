@@ -35,8 +35,8 @@ In Colab, mount Google Drive and set `project.drive_root` in
 ```text
 MyDrive/bme-psychosis-eeg/
   raw/          # immutable NEMAR/OpenNeuro BIDS datasets
-  processed/v4/ # proposal and connectivity subject artifacts and manifests
-  results/v4/   # models, predictions, statistics and figures
+  processed/v6/ # current subject artifacts, including cleaned waveforms
+  results/v6/   # models, predictions, statistics and figures
   cache/
 ```
 
@@ -90,6 +90,10 @@ backend is recommended for Colab and Google Drive.
   without diagnosis and covers the available acquisition formats.
 - Relative band power is primary because it is less sensitive to recording
   gain; log absolute power remains a prespecified sensitivity analysis.
+- `paper_raw` and `paper_cissa` add the FEP paper's six entropy, 17
+  statistical, and 15 frequency features per channel. The ciSSA representation
+  calculates them across nine frequency-ordered components; both are separate
+  exploratory representations, never mixed with proposal or connectivity data.
 - Repeated nested CV separates hyperparameter selection from evaluation. The
   final decision threshold is derived from repeated development-cohort
   out-of-fold predictions and is stored with the locked model.
@@ -111,9 +115,32 @@ hash needed to identify the exact run.
 For an exploratory development-only run of one classical model, pass
 `--model`, for example `python -m src.train --root outputs baseline
 --feature-set proposal --model logistic_regression`. Individual results are
-saved under `results/v4/baseline_individual/`; only the complete baseline run
+saved under the versioned `results/<version>/baseline_individual/`; only the complete baseline run
 performs model selection, creates locked models, and authorizes external
 evaluation.
+
+Paper-derived runs require current preprocessing and an individual model:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.train --root outputs manifest
+.\.venv\Scripts\python.exe -m src.train --root outputs preprocess --force
+.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set paper_raw --model logistic_regression
+.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set paper_cissa --model logistic_regression
+.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set paper_cissa --model paper_svm
+.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set paper_cissa --model paper_ann
+```
+
+For these representations, imputation, standardization, and class-balanced
+L1-logistic feature selection are fit inside each training fold. Inner CV tunes
+the selector strength. `selected_features.csv` and
+`selected_feature_counts.csv` record every outer-fold selection.
+
+`paper_svm` is a standardized, class-balanced RBF SVM; inner CV selects C and
+gamma. `paper_ann` is a sigmoid multilayer perceptron with deterministic
+training-fold oversampling; inner CV selects hidden-layer size and L2 penalty.
+The publication states that Bayesian optimization was used but does not release
+code, search spaces, chosen parameters, or the ANN topology. These models are
+therefore prespecified leakage-safe adaptations, not exact reproductions.
 
 ## Neural models
 
@@ -123,10 +150,26 @@ each window before temporal modelling. All predict once per participant.
 Inner folds select hidden size and early-stop epochs; outer folds remain held out.
 Completed outer folds resume from Drive. Neural explanations use integrated
 gradients; the classical workflow retains SHAP. Both report rank and top-feature
-stability. Frozen neural checkpoints and result hashes are stored under
-`results/v4/neural/prototype_v1`.
+stability. Frozen neural checkpoints and result hashes are stored under the
+versioned neural result directory.
 
-The existing tests remain in the repository. New prototype verification uses
-temporary synthetic-data checks, removed after development. Real EEG results
-must be obtained by running the notebooks; no performance claim is implied by
-successful synthetic checks.
+Direct cleaned-waveform models are separate from all derived-feature models.
+Preprocessing v6 saves artifact-cleaned 5-second windows as `x_clean_eeg`.
+EEGNet, a compact 1D CNN, and a temporal convolutional network encode each
+window, mean-pool within participant, and optimize one class-weighted loss per
+participant. Scaling is fitted on training participants only; folds are always
+participant-disjoint. Run them one at a time after preprocessing:
+
+```powershell
+cd "D:\PolyU docs\AP\Year 4 Sem 1\BME34145\BME Project"
+.\.venv\Scripts\python.exe -m src.train --root outputs raw-neural eegnet
+.\.venv\Scripts\python.exe -m src.train --root outputs raw-neural cnn
+.\.venv\Scripts\python.exe -m src.train --root outputs raw-neural tcn
+```
+
+Only after choosing and locking a development-cohort model, append `--external`
+to evaluate that architecture once on cohort 2.
+
+The legacy automated test suite has been removed. Real EEG results must be
+obtained by running the pipeline; import and smoke checks do not imply a
+performance claim.

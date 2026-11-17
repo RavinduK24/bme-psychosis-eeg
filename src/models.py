@@ -14,6 +14,7 @@ from sklearn.gaussian_process import GaussianProcessClassifier
 from sklearn.gaussian_process.kernels import ConstantKernel, RBF
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.svm import SVC
@@ -43,6 +44,45 @@ class BalancedSampleWeightClassifier(ClassifierMixin, BaseEstimator):
         self.classes_ = self.estimator_.classes_
         self.sample_weight_class_totals_ = {
             int(label): float(weights[labels == label].sum()) for label in np.unique(labels)
+        }
+        return self
+
+    def predict(self, X: Any) -> np.ndarray:
+        check_is_fitted(self, "estimator_")
+        return self.estimator_.predict(X)
+
+    def predict_proba(self, X: Any) -> np.ndarray:
+        check_is_fitted(self, "estimator_")
+        return self.estimator_.predict_proba(X)
+
+
+class BalancedOversamplingClassifier(ClassifierMixin, BaseEstimator):
+    """Fit an estimator after deterministic minority oversampling within a fold."""
+
+    def __init__(self, estimator: Any, *, random_state: int | None = None):
+        self.estimator = estimator
+        self.random_state = random_state
+
+    def fit(self, X: Any, y: Any) -> "BalancedOversamplingClassifier":
+        labels = np.asarray(y)
+        classes, counts = np.unique(labels, return_counts=True)
+        if len(classes) != 2:
+            raise ValueError("Balanced oversampling requires both binary classes")
+        rng = np.random.default_rng(self.random_state)
+        target = int(counts.max())
+        selected_parts = []
+        for label, count in zip(classes, counts):
+            indices = np.flatnonzero(labels == label)
+            if count < target:
+                indices = np.concatenate([indices, rng.choice(indices, target - int(count), replace=True)])
+            selected_parts.append(indices)
+        selected = np.concatenate(selected_parts)
+        selected = selected[rng.permutation(len(selected))]
+        values = X.iloc[selected] if hasattr(X, "iloc") else np.asarray(X)[selected]
+        self.estimator_ = clone(self.estimator).fit(values, labels[selected])
+        self.classes_ = self.estimator_.classes_
+        self.training_class_counts_ = {
+            int(label): int((labels[selected] == label).sum()) for label in classes
         }
         return self
 
@@ -112,19 +152,61 @@ class BalancedGaussianProcessClassifier(ClassifierMixin, BaseEstimator):
         return self.estimator_.predict_proba(X)
 
 
-def _scaled_pipeline(model: Any) -> Pipeline:
+class FoldLocalLassoSelector(BaseEstimator):
+    """Leakage-safe L1 logistic selector for high-dimensional paper features."""
+
+    def __init__(self, C: float = 0.1, *, random_state: int | None = None, tolerance: float = 1e-12):
+        self.C = C
+        self.random_state = random_state
+        self.tolerance = tolerance
+
+    def fit(self, X: Any, y: Any) -> "FoldLocalLassoSelector":
+        values = np.asarray(X, dtype=float)
+        self.selector_ = LogisticRegression(
+            penalty="l1",
+            solver="liblinear",
+            C=float(self.C),
+            class_weight="balanced",
+            random_state=self.random_state,
+            max_iter=5000,
+        ).fit(values, np.asarray(y))
+        coefficients = np.abs(np.asarray(self.selector_.coef_).reshape(-1))
+        self.support_mask_ = coefficients > float(self.tolerance)
+        if not self.support_mask_.any():
+            self.support_mask_[int(np.argmax(coefficients))] = True
+        self.coefficients_ = np.asarray(self.selector_.coef_).reshape(-1)
+        self.n_features_in_ = values.shape[1]
+        return self
+
+    def transform(self, X: Any) -> np.ndarray:
+        check_is_fitted(self, "support_mask_")
+        return np.asarray(X, dtype=float)[:, self.support_mask_]
+
+    def get_support(self, indices: bool = False) -> np.ndarray:
+        check_is_fitted(self, "support_mask_")
+        return np.flatnonzero(self.support_mask_) if indices else self.support_mask_.copy()
+
+
+def _scaled_pipeline(model: Any, *, feature_selection: bool = False, seed: int | None = None) -> Pipeline:
+    steps: list[tuple[str, Any]] = [
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler()),
+    ]
+    if feature_selection:
+        steps.append(("selector", FoldLocalLassoSelector(random_state=seed)))
+    steps.append(("model", model))
     return Pipeline(
-        [
-            ("imputer", SimpleImputer(strategy="median")),
-            ("scaler", StandardScaler()),
-            ("model", model),
-        ]
+        steps
     )
 
 
-def build_model_registry(config: Mapping[str, Any], include_xgboost: bool = True) -> dict[str, ModelSpec]:
+def build_model_registry(
+    config: Mapping[str, Any], include_xgboost: bool = True, *, feature_selection: bool = False,
+    include_paper_models: bool = False,
+) -> dict[str, ModelSpec]:
     seed = int(config["project"]["seed"])
     grids = config["models"]
+    selector_grid = {"selector__C": list(grids["paper_lasso"]["C"])} if feature_selection else {}
     registry: dict[str, ModelSpec] = {
         "dummy": ModelSpec(
             "dummy",
@@ -134,22 +216,23 @@ def build_model_registry(config: Mapping[str, Any], include_xgboost: bool = True
         ),
         "logistic_regression": ModelSpec(
             "logistic_regression",
-            _scaled_pipeline(LogisticRegression(max_iter=5000, class_weight="balanced", random_state=seed)),
-            {"model__C": list(grids["logistic_regression"]["C"])},
+            _scaled_pipeline(LogisticRegression(max_iter=5000, class_weight="balanced", random_state=seed), feature_selection=feature_selection, seed=seed),
+            {"model__C": list(grids["logistic_regression"]["C"]), **selector_grid},
             1,
         ),
         "linear_svm": ModelSpec(
             "linear_svm",
-            _scaled_pipeline(SVC(kernel="linear", class_weight="balanced", probability=True, random_state=seed)),
-            {"model__C": list(grids["linear_svm"]["C"])},
+            _scaled_pipeline(SVC(kernel="linear", class_weight="balanced", probability=True, random_state=seed), feature_selection=feature_selection, seed=seed),
+            {"model__C": list(grids["linear_svm"]["C"]), **selector_grid},
             2,
         ),
         "rbf_svm": ModelSpec(
             "rbf_svm",
-            _scaled_pipeline(SVC(kernel="rbf", class_weight="balanced", probability=True, random_state=seed)),
+            _scaled_pipeline(SVC(kernel="rbf", class_weight="balanced", probability=True, random_state=seed), feature_selection=feature_selection, seed=seed),
             {
                 "model__C": list(grids["rbf_svm"]["C"]),
                 "model__gamma": list(grids["rbf_svm"]["gamma"]),
+                **selector_grid,
             },
             3,
         ),
@@ -162,30 +245,22 @@ def build_model_registry(config: Mapping[str, Any], include_xgboost: bool = True
                     n_restarts_optimizer=0,
                     optimizer=None,
                     max_iter_predict=200,
-                )
+                ), feature_selection=feature_selection, seed=seed
             ),
-            {"model__kernel__k2__length_scale": list(grids["gaussian_process"]["length_scale"])},
+            {"model__kernel__k2__length_scale": list(grids["gaussian_process"]["length_scale"]), **selector_grid},
             4,
         ),
         "random_forest": ModelSpec(
             "random_forest",
-            Pipeline(
-                [
-                    ("imputer", SimpleImputer(strategy="median")),
-                    (
-                        "model",
-                        RandomForestClassifier(
-                            class_weight="balanced",
-                            random_state=seed,
-                            n_jobs=1,
-                        ),
-                    ),
-                ]
+            _scaled_pipeline(
+                RandomForestClassifier(class_weight="balanced", random_state=seed, n_jobs=1),
+                feature_selection=feature_selection, seed=seed,
             ),
             {
                 "model__n_estimators": list(grids["random_forest"]["n_estimators"]),
                 "model__max_depth": list(grids["random_forest"]["max_depth"]),
                 "model__min_samples_leaf": list(grids["random_forest"]["min_samples_leaf"]),
+                **selector_grid,
             },
             5,
         ),
@@ -198,30 +273,60 @@ def build_model_registry(config: Mapping[str, Any], include_xgboost: bool = True
         xgb = grids["xgboost"]
         registry["xgboost"] = ModelSpec(
             "xgboost",
-            Pipeline(
-                [
-                    ("imputer", SimpleImputer(strategy="median")),
-                    (
-                        "model",
-                        BalancedSampleWeightClassifier(
-                            XGBClassifier(
-                                objective="binary:logistic",
-                                eval_metric="logloss",
-                                random_state=seed,
-                                n_jobs=1,
-                                subsample=float(xgb["subsample"]),
-                                colsample_bytree=float(xgb["colsample_bytree"]),
-                            )
-                        ),
-                    ),
-                ]
+            _scaled_pipeline(
+                BalancedSampleWeightClassifier(
+                    XGBClassifier(
+                        objective="binary:logistic", eval_metric="logloss", random_state=seed, n_jobs=1,
+                        subsample=float(xgb["subsample"]), colsample_bytree=float(xgb["colsample_bytree"]),
+                    )
+                ), feature_selection=feature_selection, seed=seed,
             ),
             {
                 "model__estimator__n_estimators": list(xgb["n_estimators"]),
                 "model__estimator__max_depth": list(xgb["max_depth"]),
                 "model__estimator__learning_rate": list(xgb["learning_rate"]),
+                **selector_grid,
             },
             6,
+        )
+    if include_paper_models:
+        registry["paper_svm"] = ModelSpec(
+            "paper_svm",
+            _scaled_pipeline(
+                SVC(kernel="rbf", class_weight="balanced", probability=True, random_state=seed),
+                feature_selection=feature_selection, seed=seed,
+            ),
+            {
+                "model__C": [0.1, 1.0, 10.0, 100.0],
+                "model__gamma": ["scale", 0.1, 0.01, 0.001],
+                **selector_grid,
+            },
+            7,
+        )
+        registry["paper_ann"] = ModelSpec(
+            "paper_ann",
+            _scaled_pipeline(
+                BalancedOversamplingClassifier(
+                    MLPClassifier(
+                        activation="logistic",
+                        solver="adam",
+                        max_iter=1000,
+                        early_stopping=True,
+                        validation_fraction=0.2,
+                        n_iter_no_change=30,
+                        random_state=seed,
+                    ),
+                    random_state=seed,
+                ),
+                feature_selection=feature_selection, seed=seed,
+            ),
+            {
+                "model__estimator__hidden_layer_sizes": [(16,), (32,), (32, 16)],
+                "model__estimator__alpha": [0.0001, 0.001, 0.01],
+                "model__estimator__learning_rate_init": [0.001],
+                **selector_grid,
+            },
+            8,
         )
     return registry
 

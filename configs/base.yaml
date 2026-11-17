@@ -1,7 +1,7 @@
 project:
   name: bme-psychosis-eeg
   seed: 2026
-  feature_version: v4
+  feature_version: v6
   drive_root: /content/drive/MyDrive/bme-psychosis-eeg
   download_backend: http
   raw_root: outputs/cache/materialized_raw
@@ -67,6 +67,8 @@ preprocessing:
   welch_overlap_fraction: 0.5
   entropy_features: [spectral_entropy]
   statistical_features: [variance_uv2, rms_uv, peak_to_peak_uv, skewness, kurtosis]
+  paper_cissa_components: 9
+  paper_cissa_embedding_length: 250
   bands:
     delta: [1.0, 4.0]
     theta: [4.0, 8.0]
@@ -84,6 +86,8 @@ validation:
   top_k: [10, 20]
 
 models:
+  paper_lasso:
+    C: [0.01, 0.1, 1.0]
   logistic_regression:
     C: [0.01, 0.1, 1.0, 10.0]
   linear_svm:
@@ -119,4 +123,19 @@ neural:
   patience: 8
   max_windows: null
   attribution_steps: 16
+  device: auto
+
+# Direct artifact-cleaned EEG models. Every loss term and prediction is at
+# participant level: window embeddings are pooled before classification.
+raw_neural:
+  run_name: raw_v1
+  widths: [8, 16]
+  learning_rate: 0.001
+  weight_decay: 0.01
+  dropout: 0.3
+  batch_size: 2
+  max_epochs: 30
+  patience: 5
+  max_windows: 30
+  downsample_factor: 2
   device: auto

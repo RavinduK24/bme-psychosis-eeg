@@ -18,11 +18,15 @@ from .config import config_hash
 from .data import canonical_channel_name
 from .features import (
     ENTROPY_FEATURE_NAMES,
+    PAPER_CISSA_COMPONENTS,
+    PAPER_FEATURE_NAMES,
     STATISTICAL_FEATURE_NAMES,
     artifact_is_current,
     extract_bandpower,
     extract_debiased_wpli,
     extract_entropy_and_statistics,
+    extract_paper_cissa_features,
+    extract_paper_features,
 )
 
 
@@ -113,15 +117,19 @@ def _failure_payload(
 ) -> dict[str, Any]:
     shape = (0, len(channels), len(bands))
     return {
+        "x_clean_eeg": np.empty((0, len(channels), 0), dtype=np.float32),
         "x_log_absolute": np.empty(shape, dtype=np.float32),
         "x_relative": np.empty(shape, dtype=np.float32),
         "x_entropy": np.empty((0, len(channels), len(ENTROPY_FEATURE_NAMES)), dtype=np.float32),
         "x_statistical": np.empty((0, len(channels), len(STATISTICAL_FEATURE_NAMES)), dtype=np.float32),
         "x_connectivity": np.empty((len(bands), len(channels), len(channels)), dtype=np.float32),
+        "x_paper_raw": np.empty((0, len(channels), len(PAPER_FEATURE_NAMES)), dtype=np.float32),
+        "x_paper_cissa": np.empty((0, len(channels), PAPER_CISSA_COMPONENTS, len(PAPER_FEATURE_NAMES)), dtype=np.float32),
         "channels": np.asarray(channels),
         "bands": np.asarray(bands),
         "entropy_names": np.asarray(ENTROPY_FEATURE_NAMES),
         "statistical_names": np.asarray(STATISTICAL_FEATURE_NAMES),
+        "paper_feature_names": np.asarray(PAPER_FEATURE_NAMES),
         "valid_window_indices": np.empty(0, dtype=np.int32),
         "qc_pass": np.asarray(False),
         "exclusion_reason": np.asarray(reason),
@@ -290,6 +298,10 @@ def preprocess_subject(
         qc_pass = len(valid) >= min_count and (len(valid) / max(1, n_total)) >= min_fraction
         reason = "" if qc_pass else f"insufficient_valid_windows:{len(valid)}/{n_total}"
         if qc_pass:
+            # Preserve the artifact-cleaned waveform for direct time-series
+            # models. Values remain in MNE's native volts; scaling is fitted
+            # separately inside every training fold.
+            x_clean_eeg = valid.astype(np.float32, copy=True)
             x_log_absolute, x_relative, band_names = extract_bandpower(
                 valid,
                 raw.info["sfreq"],
@@ -314,7 +326,26 @@ def preprocess_subject(
             )
             if connectivity_bands != band_names:
                 raise ValueError("Connectivity and power band order differs")
+            x_paper_raw, paper_feature_names = extract_paper_features(
+                valid,
+                raw.info["sfreq"],
+                settings["bands"],
+                segment_seconds=float(settings["welch_segment_seconds"]),
+                overlap_fraction=float(settings["welch_overlap_fraction"]),
+            )
+            x_paper_cissa, paper_cissa_names = extract_paper_cissa_features(
+                valid,
+                raw.info["sfreq"],
+                settings["bands"],
+                n_components=int(settings["paper_cissa_components"]),
+                embedding_length=int(settings["paper_cissa_embedding_length"]),
+                segment_seconds=float(settings["welch_segment_seconds"]),
+                overlap_fraction=float(settings["welch_overlap_fraction"]),
+            )
+            if paper_cissa_names != paper_feature_names:
+                raise ValueError("Raw and ciSSA paper feature names differ")
         else:
+            x_clean_eeg = np.empty((0, len(common_channels), 0), dtype=np.float32)
             band_names = bands
             empty_shape = (0, len(common_channels), len(bands))
             x_log_absolute = np.empty(empty_shape, dtype=np.float32)
@@ -324,16 +355,23 @@ def preprocess_subject(
             x_entropy = np.empty((0, len(common_channels), len(entropy_names)), dtype=np.float32)
             x_statistical = np.empty((0, len(common_channels), len(statistical_names)), dtype=np.float32)
             x_connectivity = np.empty((len(bands), len(common_channels), len(common_channels)), dtype=np.float32)
+            paper_feature_names = list(PAPER_FEATURE_NAMES)
+            x_paper_raw = np.empty((0, len(common_channels), len(paper_feature_names)), dtype=np.float32)
+            x_paper_cissa = np.empty((0, len(common_channels), int(settings["paper_cissa_components"]), len(paper_feature_names)), dtype=np.float32)
         payload = {
+            "x_clean_eeg": x_clean_eeg,
             "x_log_absolute": x_log_absolute,
             "x_relative": x_relative,
             "x_entropy": x_entropy,
             "x_statistical": x_statistical,
             "x_connectivity": x_connectivity,
+            "x_paper_raw": x_paper_raw,
+            "x_paper_cissa": x_paper_cissa,
             "channels": np.asarray(common_channels),
             "bands": np.asarray(band_names),
             "entropy_names": np.asarray(entropy_names),
             "statistical_names": np.asarray(statistical_names),
+            "paper_feature_names": np.asarray(paper_feature_names),
             "valid_window_indices": epochs.selection[mask].astype(np.int32),
             "qc_pass": np.asarray(qc_pass),
             "exclusion_reason": np.asarray(reason),

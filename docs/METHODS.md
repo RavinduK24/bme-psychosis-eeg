@@ -46,11 +46,14 @@ Every accepted subject has tensors `(windows, electrodes, features)`:
 
 | Saved array | Features per electrode |
 |---|---|
+| `x_clean_eeg` | artifact-cleaned waveform samples in volts for each valid 5-second window |
 | `x_relative` | delta, theta, alpha, beta / total 1–40 Hz power |
 | `x_log_absolute` | log10 absolute power in the same bands |
 | `x_entropy` | normalized spectral entropy |
 | `x_statistical` | variance, RMS, peak-to-peak, skewness, excess kurtosis |
 | `x_connectivity` | participant-level debiased squared wPLI matrices for delta, theta, alpha and beta |
+| `x_paper_raw` | 38 paper-derived features per valid window/electrode |
+| `x_paper_cissa` | the same 38 features for each of nine ciSSA components per valid window/electrode |
 
 The primary `proposal` representation concatenates relative power, entropy and
 statistics (10 features per electrode). Classical models average all valid
@@ -59,6 +62,15 @@ windows. Neural models use the same 10-feature representation at every window.
 replaces relative power with log-absolute power. Original window indices are
 retained. No diagnosis, age, sex or acquisition identifier enters primary EEG
 prediction. Missing/non-finite neural tensors are rejected, not silently filled.
+
+The direct-waveform branch does not use any derived feature arrays. It reads
+only `x_clean_eeg`, deterministically retains up to 30 evenly spaced valid
+windows, and downsamples 250 Hz to 125 Hz for tractable local training. Channel
+means and standard deviations are estimated with equal participant weight using
+the current training fold only. EEGNet, a compact 1D CNN, or a TCN encodes each
+window; window embeddings are averaged before one participant-level logit and
+class-weighted binary loss. Windows therefore never become nominally independent
+samples and cannot cross participant folds.
 
 The `connectivity` representation derives 44 compact participant-level features
 from the four wPLI matrices. Each band contributes mean and standard deviation
@@ -69,6 +81,18 @@ combines these features with the 500 proposal features. The full edge matrices
 are retained in subject artifacts but the 4,900 individual edges do not enter
 the classical models. This avoids an unstable edge-wise feature expansion in
 the small development cohort.
+
+`paper_raw` and `paper_cissa` are paper-derived exploratory representations.
+They calculate Shannon, log-energy, Tsallis (q=2/3), and Renyi (alpha=2/3)
+entropy; 17 amplitude/Hjorth/Teager statistics; and AR(10), four-band power,
+and alpha/theta features. `paper_cissa` uses a 250-sample embedding-frequency
+grid to partition the circulant Fourier reconstruction into nine ordered
+components, which must reconstruct each input window within floating-point
+tolerance. As the paper does not publish all ciSSA hyperparameters, this is a
+documented leakage-safe adaptation, not an exact replication. Each participant
+representation is averaged over valid windows then passed through median
+imputation, standardization, and class-balanced L1-logistic selection fitted
+only to the current training fold. Inner CV selects C from 0.01, 0.1, and 1.0.
 
 The proposal diagram's 10-second windows and single train/validation/test split
 are not the executable defaults: this prototype retains the previously agreed
@@ -86,7 +110,12 @@ their compact summaries provide a separate functional-connectivity analysis.
 | Random forest | Balanced weights, shallow-depth/min-leaf grid |
 | XGBoost | Small depth/tree/learning-rate grid with fold-local balanced sample weights |
 | Gaussian process | Fixed RBF length-scale candidates with deterministic fold-local minority oversampling |
+| Paper SVM | RBF SVM with balanced weights; C and gamma selected by inner CV after fold-local LASSO |
+| Paper ANN | Sigmoid MLP with deterministic fold-local oversampling; topology and L2 penalty selected by inner CV |
 | GRU | Flatten electrode features per window → one GRU → dropout → logit |
+| Raw EEGNet | temporal convolution → depthwise spatial convolution → separable convolution → participant pooling → logit |
+| Raw CNN | two temporal Conv1D blocks → participant pooling → logit |
+| Raw TCN | residual dilated temporal blocks → participant pooling → logit |
 | GNN | Mean windows → two GCN layers → mean electrode pooling → logit |
 | GNN+GRU | Two GCN layers per window → electrode pooling → GRU → logit |
 
