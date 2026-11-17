@@ -1,0 +1,4 @@
+-r requirements-neural.txt
+
+tabpfn>=6,<9
+kymatio>=0.3,<1

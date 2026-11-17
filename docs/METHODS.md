@@ -208,9 +208,49 @@ individual temporal windows. Medication-score Spearman associations use FEP
 participants only. Subgroup metrics require at least ten participants and both
 classes. Neither establishes medication causality or subgroup fairness.
 
+## Additional development-only baselines
+
+TabPFN uses the official Prior Labs `TabPFNClassifier` and its V2 weights.
+The input is one existing derived-feature row per QC-passing development
+participant. Median imputation and, for sets wider than 500 columns, ANOVA
+selection occur inside each training fold. Class probability balancing uses
+only the training fold. No cohort 2 participant is read.
+
+The wavelet-scattering RF uses Kymatio NumPy `Scattering1D`, `J=7`,
+`Q=(8,1)`, two-second windows with 50% overlap, and the 16-channel montage
+reported by Tawhid et al. (2026), with T3/T4/T5/T6 mapped to T7/T8/P7/P8.
+Clean 250 Hz, five-second waveform windows are resampled to 128 Hz, converted
+to microvolts, and split into four two-second segments. All zeroth-, first-,
+and second-order scattering coefficients at both temporal positions are
+retained. Epochs from training participants fit a training-only
+`StandardScaler` and 200-tree, depth-20, class-balanced RF; mean epoch
+probability is the participant score. Nested CV splits participants before
+any learned preprocessing. Extraction is cached per participant with the
+preprocessing hash and scattering settings.
+
+The paper's 0.5–45 Hz filter, 50 Hz notch, own artifact rejection, and LOSO
+evaluation differ from this project's preexisting 1–40 Hz, 60 Hz notch,
+ICA-cleaned five-second QC and repeated nested participant CV. This is a
+transfer of the feature and classifier method, not a replication of the
+paper's reported performance.
+
+EEGPT adds a frozen-encoder, linear-probe baseline. The Braindecode port loads
+the authors' pretrained `target_encoder`; only its channel-matched output is
+used. Existing valid five-second windows are resampled to 256 Hz and divided
+into two overlapping four-second clips. Mean summary-token embeddings are
+averaged to one participant row. The class-balanced logistic probe and its
+standardization are fitted solely inside development training folds; inner
+CV selects the L2 penalty. This representation uses raw cleaned EEG rather
+than the handcrafted feature table, and no encoder fine-tuning is performed.
+
 ## Sources for implementation details
 
 - [PyTorch variable-length sequences](https://docs.pytorch.org/docs/stable/generated/torch.nn.utils.rnn.pack_padded_sequence.html)
 - [PyTorch binary loss and positive-class weighting](https://docs.pytorch.org/docs/stable/generated/torch.nn.BCEWithLogitsLoss.html)
 - [MNE ICLabel requirements](https://mne.tools/mne-icalabel/stable/generated/api/mne_icalabel.iclabel.iclabel_label_components.html)
 - [NEMAR Task 1](https://nemar.org/dataset/on003944) and [Task 2](https://nemar.org/dataset/on003947)
+- [Prior Labs TabPFN](https://github.com/PriorLabs/TabPFN)
+- [Kymatio scattering library](https://github.com/kymatio/kymatio)
+- [Wavelet scattering RF paper](https://arxiv.org/abs/2607.05282)
+- [EEGPT original code](https://github.com/BINE022/EEGPT)
+- [Braindecode EEGPT checkpoint](https://huggingface.co/braindecode/eegpt-pretrained)

@@ -1,0 +1,3 @@
+-r requirements-neural.txt
+
+braindecode[hub]>=2.0,<2.1

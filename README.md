@@ -173,3 +173,69 @@ to evaluate that architecture once on cohort 2.
 The legacy automated test suite has been removed. Real EEG results must be
 obtained by running the pipeline; import and smoke checks do not imply a
 performance claim.
+
+## TabPFN and wavelet scattering RF baselines
+
+Install the additional packages once, then run each model separately after v6
+preprocessing finishes:
+
+```powershell
+cd "D:\PolyU docs\AP\Year 4 Sem 1\BME34145\BME Project"
+.\.venv\Scripts\python.exe -m pip install -r requirements-additional-baselines.txt
+.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set proposal --model tabpfn
+.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set wavelet_scattering --model wst_rf
+```
+
+TabPFN uses Prior Labs' original `TabPFNClassifier`, pinned to the V2 model
+from the [TabPFN publication](https://www.nature.com/articles/s41586-024-08328-6)
+via `create_default_for_version(ModelVersion.V2)`. Its first run downloads
+weights and may require accepting the Prior Labs license and setting a
+`TABPFN_TOKEN`, as described in the [official repository](https://github.com/PriorLabs/TabPFN).
+It uses one participant row of existing derived features, median imputation
+inside each training fold, and TabPFN's training-class probability balancing.
+The `--feature-set` option can select another existing feature family; sets
+above TabPFN-2's 500-feature limit use training-fold ANOVA to select 500.
+
+The wavelet model derives new features directly from artifact-cleaned waveform
+artifacts, using [Kymatio](https://github.com/kymatio/kymatio)'s `Scattering1D`.
+It follows the [2026 wavelet scattering RF paper](https://arxiv.org/abs/2607.05282):
+16 electrodes (T3/T4/T5/T6 mapped to T7/T8/P7/P8), 128 Hz, two-second
+segments with 50% overlap inside each valid five-second window, Morlet
+scattering with `J=7`, `Q=(8,1)`, order 2, and a 200-tree, depth-20,
+class-balanced RF. It trains on epochs from training participants only and
+averages epoch probabilities for each validation participant. Scattering arrays
+are cached per participant under `outputs/processed/v6/wst_rf/` so extraction
+can resume. No existing derived features are mixed in.
+
+Both models use the same repeated nested participant CV and
+`outputs/results/v6/baseline_individual/<feature-set>/<model>/` layout as the
+other individual classical baselines.
+The wavelet run is an adaptation: the saved v6 waveforms already underwent
+the project's 1–40 Hz, 60 Hz notch, ICA and five-second artifact QC, whereas
+the paper used 0.5–45 Hz, 50 Hz notch and different artifact rejection.
+The paper's reported accuracy is from a different population and split.
+Neither command touches cohort 2 or locks a model for external validation.
+
+## Frozen EEGPT baseline
+
+EEGPT is another individual baseline. Install its optional dependency and run
+it after the development-cohort feature table has been finalized:
+
+```powershell
+cd "D:\PolyU docs\AP\Year 4 Sem 1\BME34145\BME Project"
+.\.venv\Scripts\python.exe -m pip install -r requirements-eegpt.txt
+.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set eegpt_frozen --model eegpt
+```
+
+This loads the [original EEGPT encoder weights through Braindecode](https://huggingface.co/braindecode/eegpt-pretrained),
+which are converted from the [authors' released checkpoint](https://github.com/BINE022/EEGPT).
+The encoder stays frozen and in evaluation mode. Each valid five-second
+waveform window is resampled from 250 to 256 Hz and split into two four-second
+clips. Pretrained channel identities are retained; channels absent from EEGPT's
+pretraining vocabulary are excluded. Encoder summary tokens are averaged over
+time, tokens, and clips to form one 512-dimensional vector per participant.
+A standardized, class-balanced logistic regression is the linear probe;
+regularization is chosen in the inner participant CV. Frozen embeddings are
+cached per participant under `outputs/processed/v6/eegpt_frozen/`, and
+development results use `outputs/results/v6/baseline_individual/eegpt_frozen/eegpt/`.
+No encoder weights are updated, and cohort 2 is not read.

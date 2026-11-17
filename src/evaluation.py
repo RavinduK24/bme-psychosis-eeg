@@ -123,6 +123,7 @@ def nested_cv_evaluate(
     registry: Mapping[str, ModelSpec],
     config: Mapping[str, Any],
     model_names: Sequence[str] | None = None,
+    retain_fitted_folds: bool = True,
 ) -> NestedCVResult:
     """Repeated nested CV with subject-level out-of-fold predictions."""
     y_values = np.asarray(y, dtype=int)
@@ -188,16 +189,17 @@ def nested_cv_evaluate(
                         "fold_prediction": int(score >= threshold),
                     }
                 )
-            fitted_folds.append(
-                {
-                    "model": name,
-                    "repeat": repeat,
-                    "fold": fold,
-                    "estimator": search.best_estimator_,
-                    "train_indices": train,
-                    "validation_indices": outer_validation,
-                }
-            )
+            if retain_fitted_folds:
+                fitted_folds.append(
+                    {
+                        "model": name,
+                        "repeat": repeat,
+                        "fold": fold,
+                        "estimator": search.best_estimator_,
+                        "train_indices": train,
+                        "validation_indices": outer_validation,
+                    }
+                )
     predictions = pd.DataFrame(prediction_rows)
     aggregated = (
         predictions.groupby(["participant_id", "model", "label"], as_index=False)

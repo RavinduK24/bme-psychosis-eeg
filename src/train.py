@@ -69,6 +69,9 @@ BASELINE_MODEL_NAMES = (
     "xgboost",
     "paper_svm",
     "paper_ann",
+    "tabpfn",
+    "wst_rf",
+    "eegpt",
 )
 
 
@@ -234,6 +237,18 @@ def run_baseline_model(
     models or authorize external-cohort evaluation; the complete baseline run
     remains the only path that performs model selection and locking.
     """
+    if model_name in {"tabpfn", "wst_rf"}:
+        if (model_name == "wst_rf") != (feature_set == "wavelet_scattering"):
+            raise ValueError("wst_rf requires --feature-set wavelet_scattering; TabPFN requires a tabular feature set")
+        from .additional_baselines import run_additional_baseline
+        return run_additional_baseline(config, paths, model_name, feature_set=feature_set)
+    if model_name == "eegpt":
+        if feature_set != "eegpt_frozen":
+            raise ValueError("eegpt requires --feature-set eegpt_frozen")
+        from .eegpt_baseline import run_eegpt_baseline
+        return run_eegpt_baseline(config, paths)
+    if feature_set in {"wavelet_scattering", "eegpt_frozen"}:
+        raise ValueError(f"{feature_set} is available only with its matching model")
     paper_feature_set = feature_set in {"paper_raw", "paper_cissa"}
     if model_name in {"paper_svm", "paper_ann"} and not paper_feature_set:
         raise ValueError("paper_svm and paper_ann require paper_raw or paper_cissa features")
@@ -673,14 +688,14 @@ def build_parser() -> argparse.ArgumentParser:
     feature_sets = [
         "proposal", "proposal_log_absolute", "relative", "log_absolute",
         "connectivity", "proposal_connectivity", "proposal_log_absolute_connectivity",
-        "paper_raw", "paper_cissa",
+        "paper_raw", "paper_cissa", "wavelet_scattering", "eegpt_frozen",
     ]
     baseline.add_argument("--feature-set", choices=feature_sets, default="proposal")
     baseline.add_argument("--model", choices=BASELINE_MODEL_NAMES, default=None)
     baseline.add_argument("--skip-shap", action="store_true")
     baseline.add_argument("--skip-ablations", action="store_true")
     external = subcommands.add_parser("external")
-    external.add_argument("--feature-set", choices=[item for item in feature_sets if item not in {"paper_raw", "paper_cissa"}], default="proposal")
+    external.add_argument("--feature-set", choices=[item for item in feature_sets if item not in {"paper_raw", "paper_cissa", "wavelet_scattering", "eegpt_frozen"}], default="proposal")
     neural = subcommands.add_parser("neural")
     neural.add_argument("architecture", choices=["gru", "gnn", "gnn_gru"])
     neural.add_argument("--external", action="store_true")
@@ -703,7 +718,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         _, report = run_preprocessing(config, paths, limit=args.limit, force=args.force)
         print(report.to_string(index=False))
     elif args.command == "baseline":
-        if not args.model and args.feature_set in {"paper_raw", "paper_cissa"}:
+        if not args.model and args.feature_set in {"paper_raw", "paper_cissa", "wavelet_scattering", "eegpt_frozen"}:
             parser.error(f"{args.feature_set} is an exploratory individual-model feature set; pass --model")
         if args.model:
             output = run_baseline_model(config, paths, args.model, feature_set=args.feature_set)
