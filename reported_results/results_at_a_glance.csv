@@ -4,3 +4,4 @@ Static GNN,32/65 (49.2%),0.561,27/51 (52.9%),0.574
 GNN + GRU,37/65 (56.9%),0.481,25/51 (49.0%),0.392
 Connectivity logistic regression,32/65 (49.2%),0.566,24/51 (47.1%),0.425
 Paper-feature LASSO logistic regression,28/65 (43.1%),0.425,24/51 (47.1%),0.458
+Riemannian logistic regression,40/65 (61.5%),0.594,not scored,not scored

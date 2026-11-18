@@ -1,0 +1,8 @@
+{
+  "auc": 0.47752639517345397,
+  "lower": 0.37164404223227754,
+  "upper": 0.5876395173453997,
+  "n_cohort1": 65,
+  "n_cohort2": 51,
+  "label": "cohort membership only; diagnosis was not used"
+}
