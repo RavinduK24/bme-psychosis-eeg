@@ -46,3 +46,11 @@ tmp/
 # OS
 .DS_Store
 Thumbs.db
+
+# The reported_results folder is a labeled copy of the post-baseline runs.
+# It is tracked on purpose. Raw EEG and the local outputs cache stay ignored.
+!reported_results/
+!reported_results/**
+!reported_results/**/*.pt
+!reported_results/**/*.npy
+!reported_results/**/*.joblib

@@ -1,0 +1,2 @@
+model,roc_auc,balanced_accuracy,sensitivity,specificity,precision,f1,brier,tn,fp,fn,tp,threshold,decision_source
+logistic_regression,0.4254658385093168,0.43167701863354035,0.42857142857142855,0.43478260869565216,0.5806451612903226,0.4931506849315068,0.2732543624912741,10,13,24,18,0.5189239728656527,outer_fold_threshold_votes
