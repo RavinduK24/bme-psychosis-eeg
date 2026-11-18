@@ -4,9 +4,11 @@ Cohort 1 is the development set, OpenNeuro `ds003944`: 65 participants after qua
 
 Cohort 2 is the external set, OpenNeuro `ds003947`: 51 participants after quality control (25 Psychosis, 26 Control).
 
-Every model was trained on Cohort 1 only and then scored once on Cohort 2. One person is one sample. The first logistic-regression baseline, which used the 500 band-power features, is not in this folder.
+The five models in the table below were trained on Cohort 1 only and then scored once on Cohort 2. One person is one sample. The first logistic-regression baseline, which used the 500 band-power features, is not in this folder.
 
-The training code was already in this repository (`src/train.py`, `src/neural.py`, and `src/models.py`). No change was made to that code for these runs. The two files named `code_used_to_score_cohort2.py` are the scripts that scored connectivity logistic regression and the paper-feature model on Cohort 2.
+The later Riemannian logistic regression is in `06_riemannian_logistic_regression`. It was run under a locked pass rule. Cohort 1 did not pass, so Cohort 2 was not scored for diagnosis.
+
+The training code for the first five models was already in this repository (`src/train.py`, `src/neural.py`, and `src/models.py`). No change was made to that code for these runs. The two files named `code_used_to_score_cohort2.py` are the scripts that scored connectivity logistic regression and the paper-feature model on Cohort 2. The Riemannian run is `analysis/run_locked_recipe.py`, copied into its results folder as `code_used_to_run_the_locked_recipe.py`. Folder 06 has its own file list.
 
 Start with `results_at_a_glance.csv` or `supervisor_progress_note.docx`.
 
@@ -17,8 +19,9 @@ Start with `results_at_a_glance.csv` or `supervisor_progress_note.docx`.
 | GNN + GRU | `03_gnn_plus_gru` | 37/65 (56.9%) | 0.481 | 25/51 (49.0%) | 0.392 |
 | Connectivity logistic regression | `04_connectivity_logistic_regression` | 32/65 (49.2%) | 0.566 | 24/51 (47.1%) | 0.425 |
 | Paper-feature LASSO logistic regression | `05_paper_feature_lasso_logistic_regression` | 28/65 (43.1%) | 0.425 | 24/51 (47.1%) | 0.458 |
+| Riemannian logistic regression | `06_riemannian_logistic_regression` | 40/65 (61.5%) | 0.594 | not scored | not scored |
 
-Cohort 1 accuracy is the repeated cross-validation result. Cohort 2 accuracy uses one threshold chosen on Cohort 1. Chance AUC is 0.50. Every AUC interval includes 0.50.
+Cohort 1 accuracy for the first five models is the repeated cross-validation vote. Their Cohort 2 accuracy uses one threshold chosen on Cohort 1. The Riemannian accuracy uses the fixed cutoff 0.5. Chance AUC is 0.50. Every reported AUC interval includes 0.50. Calling every Cohort 1 participant Psychosis is right for 42 of 65 people (64.6%).
 
 ## What each file means
 

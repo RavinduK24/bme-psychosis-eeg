@@ -1,0 +1,32 @@
+{
+  "model": "nine locked spectral features, logistic regression C=0.1",
+  "features": [
+    "global_delta_log10_relative_power",
+    "global_theta_log10_relative_power",
+    "global_alpha_log10_relative_power",
+    "global_beta_log10_relative_power",
+    "occipital_parietal_alpha_peak_hz",
+    "aperiodic_exponent",
+    "frontal_theta_log10_relative_power",
+    "occipital_alpha_log10_relative_power",
+    "central_beta_log10_relative_power"
+  ],
+  "auc": 0.48861283643892334,
+  "auc_lower": 0.33848343685300203,
+  "auc_upper": 0.6387681159420288,
+  "permutation_p": 0.5292353823088456,
+  "metrics_at_threshold_0.5": {
+    "auc": 0.48861283643892334,
+    "accuracy": 0.46153846153846156,
+    "correct": 30,
+    "total": 65,
+    "sensitivity": 0.5238095238095238,
+    "specificity": 0.34782608695652173,
+    "tn": 8,
+    "fp": 15,
+    "fn": 20,
+    "tp": 22,
+    "threshold": 0.5
+  },
+  "cohort2_scored": false
+}

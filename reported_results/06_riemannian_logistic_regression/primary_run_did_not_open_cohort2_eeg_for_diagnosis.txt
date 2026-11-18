@@ -1,0 +1,1 @@
+Cohort 2 EEG files were not opened during the Cohort 1 Riemannian run.
