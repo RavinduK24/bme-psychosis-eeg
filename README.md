@@ -218,6 +218,10 @@ Neither command touches cohort 2 or locks a model for external validation.
 
 ## Frozen EEGPT baseline
 
+Additional trainable raw-waveform models (ShallowConvNet, DeepConvNet, and EEG
+Conformer) are documented with paper links, adaptations, and separate commands
+in [Literature-derived neural models](docs/neural_models.md).
+
 EEGPT is another individual baseline. Install its optional dependency and run
 it after the development-cohort feature table has been finalized:
 

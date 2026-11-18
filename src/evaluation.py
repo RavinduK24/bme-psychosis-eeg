@@ -31,7 +31,7 @@ from sklearn.preprocessing import StandardScaler
 from .config import config_hash
 from .data import assert_subject_disjoint
 from .harmonization import CombatHarmonizer
-from .models import ModelSpec, continuous_scores
+from .models import ModelSpec, SCORE_VERSION, continuous_scores
 
 
 @dataclass
@@ -257,6 +257,7 @@ def fit_locked_model(
         "external_cohort": "ds003947",
         "seed": seed,
         "config_hash": config_hash(config),
+        "score_version": SCORE_VERSION,
     }
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -272,6 +273,8 @@ def evaluate_external(
 ) -> tuple[dict[str, float], pd.DataFrame]:
     """Evaluate a locked model; refuse overlap or an unexpected cohort."""
     locked = joblib.load(locked_model) if isinstance(locked_model, (str, Path)) else dict(locked_model)
+    if locked.get("score_version") != SCORE_VERSION:
+        raise RuntimeError("Locked model uses an older scoring protocol; rerun development in a new result root")
     feature_columns = list(locked["feature_columns"])
     if list(X.columns) != feature_columns:
         raise ValueError("External feature schema/order does not match the locked model")
@@ -343,7 +346,10 @@ def bootstrap_oof_predictions(predictions, n_resamples=2000, seed=2026):
         sample = np.concatenate([rng.choice(indices, len(indices), replace=True) for indices in groups])
         metrics = classification_metrics(y[sample], votes[sample], .5)
         metrics['roc_auc'] = float(roc_auc_score(y[sample], scores[sample]))
-        metrics['brier'] = float(brier_score_loss(y[sample], scores[sample]))
+        # Some estimators expose unbounded decision margins rather than
+        # probabilities.  Keep those margins for AUROC, but constrain the
+        # Brier input exactly as classification_metrics does above.
+        metrics['brier'] = float(brier_score_loss(y[sample], np.clip(scores[sample], 0, 1)))
         rows.append({'bootstrap_draw': draw, **metrics})
     return pd.DataFrame(rows)
 

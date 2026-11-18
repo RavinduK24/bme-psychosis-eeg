@@ -22,6 +22,9 @@ from sklearn.utils.class_weight import compute_sample_weight
 from sklearn.utils.validation import check_is_fitted
 
 
+SCORE_VERSION = "decision_margin_first_v2"
+
+
 @dataclass(frozen=True)
 class ModelSpec:
     name: str
@@ -173,7 +176,20 @@ class FoldLocalLassoSelector(BaseEstimator):
         coefficients = np.abs(np.asarray(self.selector_.coef_).reshape(-1))
         self.support_mask_ = coefficients > float(self.tolerance)
         if not self.support_mask_.any():
-            self.support_mask_[int(np.argmax(coefficients))] = True
+            # The L1 model can be intercept-only at small C. Select a feature
+            # using this training fold instead of silently choosing column zero.
+            labels = np.asarray(y)
+            standardized = values - values.mean(axis=0)
+            scale = np.linalg.norm(standardized, axis=0)
+            label_centered = (labels == self.selector_.classes_[1]).astype(float)
+            label_centered -= label_centered.mean()
+            association = np.divide(
+                np.abs(standardized.T @ label_centered), scale,
+                out=np.zeros(values.shape[1]), where=scale > 0,
+            )
+            if not np.any(association > 0):
+                raise ValueError("L1 selector found no features and no training-fold association")
+            self.support_mask_[int(np.argmax(association))] = True
         self.coefficients_ = np.asarray(self.selector_.coef_).reshape(-1)
         self.n_features_in_ = values.shape[1]
         return self
@@ -332,10 +348,13 @@ def build_model_registry(
 
 
 def continuous_scores(estimator: Any, X: Any) -> np.ndarray:
-    if hasattr(estimator, "predict_proba"):
-        return np.asarray(estimator.predict_proba(X))[:, 1]
+    # GridSearchCV's roc_auc scorer uses the decision margin when available.
+    # SVC probabilities have an additional calibration fit and can even reverse
+    # the ranking on small folds; use the same score for all AUROC evaluations.
     if hasattr(estimator, "decision_function"):
         return np.asarray(estimator.decision_function(X), dtype=float)
+    if hasattr(estimator, "predict_proba"):
+        return np.asarray(estimator.predict_proba(X))[:, 1]
     return np.asarray(estimator.predict(X), dtype=float)
 
 

@@ -52,6 +52,7 @@ from .explain import (
 from .features import aggregate_subject_artifacts, save_feature_schema
 from .models import (
     ModelSpec,
+    SCORE_VERSION,
     build_model_registry,
     demographic_pipeline,
     eeg_demographic_pipeline,
@@ -263,6 +264,8 @@ def run_baseline_model(
     completed = output_dir / "development_complete.json"
     if completed.exists():
         saved = json.loads(completed.read_text(encoding="utf-8"))
+        if saved.get("score_version") != SCORE_VERSION:
+            raise RuntimeError("Existing results use an older scoring protocol; use a new result root")
         if saved["config_hash"] != config_hash(config):
             raise RuntimeError("Individual baseline results use different settings; preserve them and use a new result root")
         return {
@@ -301,6 +304,7 @@ def run_baseline_model(
     _write_json(
         {
             "config_hash": config_hash(config),
+            "score_version": SCORE_VERSION,
             "model": model_name,
             "feature_set": feature_set,
             "status": "complete",
@@ -333,6 +337,8 @@ def run_baselines(
     completed = baseline_dir / "development_complete.json"
     if completed.exists():
         saved = json.loads(completed.read_text())
+        if saved.get("score_version") != SCORE_VERSION:
+            raise RuntimeError("Existing results use an older scoring protocol; use a new result root")
         if saved["config_hash"] != config_hash(config):
             raise RuntimeError("Baseline results have different settings; preserve them and use a new result root")
         return {"selected_model": saved["selected_model"], "summary": pd.read_csv(baseline_dir / "model_summary.csv"), "baseline_dir": baseline_dir}
@@ -481,7 +487,7 @@ def run_baselines(
             ignore_index=True,
         )
         confounds.to_csv(baseline_dir / "confound_sensitivity.csv", index=False)
-    _write_json({"config_hash": config_hash(config), "selected_model": selected,
+    _write_json({"config_hash": config_hash(config), "score_version": SCORE_VERSION, "selected_model": selected,
                  "include_shap": include_shap, "include_ablations": include_ablations}, completed)
     return {"selected_model": selected, "summary": result.summary, "baseline_dir": baseline_dir}
 
@@ -511,6 +517,8 @@ def run_external_validation(
     completion_path = external_dir / "evaluation_complete.json"
     if completion_path.exists():
         completion = json.loads(completion_path.read_text(encoding="utf-8"))
+        if completion.get("score_version") != SCORE_VERSION:
+            raise RuntimeError("External results use an older scoring protocol; preserve them and use a new result root")
         if completion.get("config_hash") != config_hash(config):
             raise RuntimeError("External results exist for a different configuration; increment feature_version")
         return {
@@ -520,6 +528,9 @@ def run_external_validation(
             "status": "already_complete",
         }
     selection_path = baseline_dir / "selection.json"
+    baseline_completion = baseline_dir / "development_complete.json"
+    if not baseline_completion.exists() or json.loads(baseline_completion.read_text(encoding="utf-8")).get("score_version") != SCORE_VERSION:
+        raise RuntimeError("External evaluation requires development locks made with the current scoring protocol")
     if not selection_path.exists():
         raise RuntimeError("External evaluation requires a completed and locked baseline run")
     selection = json.loads(selection_path.read_text(encoding="utf-8"))
@@ -668,7 +679,7 @@ def run_external_validation(
             external_dir / "medication_score_association.json",
         )
     _write_json(
-        {"config_hash": config_hash(config), "selected_model": selected, "status": "complete"},
+        {"config_hash": config_hash(config), "score_version": SCORE_VERSION, "selected_model": selected, "status": "complete"},
         completion_path,
     )
     return {"selected_model": selected, "metrics": metrics_table, "external_dir": external_dir, "status": "complete"}
@@ -701,7 +712,7 @@ def build_parser() -> argparse.ArgumentParser:
     neural.add_argument("--external", action="store_true")
     neural.add_argument("--skip-explanations", action="store_true")
     raw_neural = subcommands.add_parser("raw-neural")
-    raw_neural.add_argument("architecture", choices=["eegnet", "cnn", "tcn"])
+    raw_neural.add_argument("architecture", choices=["eegnet", "cnn", "tcn", "shallow_convnet", "deep_convnet", "eeg_conformer"])
     raw_neural.add_argument("--external", action="store_true")
     return parser
 

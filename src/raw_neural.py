@@ -21,6 +21,7 @@ from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
 from .config import config_hash, seed_everything
+from .literature_eeg import LITERATURE_ARCHITECTURES, build_literature_encoder
 from .evaluation import (
     bootstrap_oof_predictions,
     classification_metrics,
@@ -31,7 +32,7 @@ from .evaluation import (
     stratified_bootstrap_metrics,
 )
 
-RAW_ARCHITECTURES = ("eegnet", "cnn", "tcn")
+RAW_ARCHITECTURES = ("eegnet", "cnn", "tcn") + LITERATURE_ARCHITECTURES
 
 
 def _json(path, data):
@@ -136,7 +137,11 @@ class RawEEGNetwork(nn.Module):
         if architecture not in RAW_ARCHITECTURES:
             raise ValueError(f"Unknown raw architecture {architecture}")
         self.architecture = architecture
-        if architecture == "eegnet":
+        if architecture in LITERATURE_ARCHITECTURES:
+            self.encoder, features = build_literature_encoder(
+                architecture, channels, samples, width, dropout
+            )
+        elif architecture == "eegnet":
             temporal_kernel = min(63, samples if samples % 2 else samples - 1)
             temporal_kernel = max(3, temporal_kernel)
             depth = 2
