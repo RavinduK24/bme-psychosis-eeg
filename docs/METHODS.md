@@ -236,7 +236,8 @@ paper's reported performance.
 
 EEGPT adds a frozen-encoder, linear-probe baseline. The Braindecode port loads
 the authors' pretrained `target_encoder`; only its channel-matched output is
-used. Existing valid five-second windows are resampled to 256 Hz and divided
+used with the original 19-channel downstream probe montage. Existing valid
+five-second windows are resampled to 256 Hz and divided
 into two overlapping four-second clips. Mean summary-token embeddings are
 averaged to one participant row. The class-balanced logistic probe and its
 standardization are fitted solely inside development training folds; inner

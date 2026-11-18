@@ -231,8 +231,9 @@ This loads the [original EEGPT encoder weights through Braindecode](https://hugg
 which are converted from the [authors' released checkpoint](https://github.com/BINE022/EEGPT).
 The encoder stays frozen and in evaluation mode. Each valid five-second
 waveform window is resampled from 250 to 256 Hz and split into two four-second
-clips. Pretrained channel identities are retained; channels absent from EEGPT's
-pretraining vocabulary are excluded. Encoder summary tokens are averaged over
+clips. Pretrained channel identities are retained; channels outside EEGPT's
+original 19-channel downstream probe montage are excluded. Encoder summary
+tokens are averaged over
 time, tokens, and clips to form one 512-dimensional vector per participant.
 A standardized, class-balanced logistic regression is the linear probe;
 regularization is chosen in the inner participant CV. Frozen embeddings are

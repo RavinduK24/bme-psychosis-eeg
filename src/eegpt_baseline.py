@@ -24,8 +24,11 @@ from .train import _require_processed_coverage, _save_nested_result, _write_json
 
 
 CHECKPOINT = "braindecode/eegpt-pretrained"
-EXTRACTION_VERSION = "eegpt_frozen_256hz_4s_mean_v1"
-UNTRAINED_CHANNELS = {"AF7", "AF8", "PO5", "PO6"}
+EXTRACTION_VERSION = "eegpt_frozen_19ch_256hz_4s_mean_v2"
+EEGPT_PROBE_CHANNELS = (
+    "FP1", "FP2", "F7", "F3", "FZ", "F4", "F8", "T7", "C3", "CZ",
+    "C4", "T8", "P7", "P3", "PZ", "P4", "P8", "O1", "O2",
+)
 
 
 def _subject_embedding(
@@ -96,15 +99,15 @@ def run_eegpt_baseline(config: Mapping[str, Any], paths: ProjectPaths) -> dict[s
     try:
         import torch
         from braindecode.models import EEGPT
-        from braindecode.models.eegpt import EEGPT_CHANNELS
     except ImportError as exc:
         raise RuntimeError("Install EEGPT dependencies: python -m pip install -r requirements-eegpt.txt") from exc
     all_channels = json.loads((paths.processed / "channels.json").read_text(encoding="utf-8"))
-    allowed = set(EEGPT_CHANNELS) - UNTRAINED_CHANNELS
-    channel_indices = [index for index, name in enumerate(all_channels) if name.upper() in allowed]
+    channel_lookup = {name.upper(): index for index, name in enumerate(all_channels)}
+    missing = [name for name in EEGPT_PROBE_CHANNELS if name not in channel_lookup]
+    if missing:
+        raise ValueError(f"EEGPT 19-channel probe montage is missing: {missing}")
+    channel_indices = [channel_lookup[name] for name in EEGPT_PROBE_CHANNELS]
     channels = [all_channels[index] for index in channel_indices]
-    if len(channels) < 16:
-        raise ValueError("Too few channels match EEGPT's pretrained channel vocabulary")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Loading frozen EEGPT checkpoint {CHECKPOINT} on {device}", flush=True)
     model = EEGPT.from_pretrained(CHECKPOINT).to(device)
