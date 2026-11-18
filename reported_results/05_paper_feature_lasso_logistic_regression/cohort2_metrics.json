@@ -1,0 +1,35 @@
+{
+  "config_hash": "6346664270a48845",
+  "model": "logistic_regression",
+  "feature_set": "paper_raw",
+  "n_features": 1900,
+  "n_external": 51,
+  "n_development_threshold_accuracy": 0.5692307692307692,
+  "status": "exploratory_external_complete",
+  "official_evaluation_sealed": false,
+  "threshold": 0.5189239728656527,
+  "threshold_source": "repeated_nested_oof",
+  "best_params": {
+    "model__C": 0.01,
+    "selector__C": 1.0
+  },
+  "accuracy": 0.47058823529411764,
+  "metrics": {
+    "roc_auc": 0.45846153846153853,
+    "balanced_accuracy": 0.4715384615384616,
+    "sensitivity": 0.52,
+    "specificity": 0.4230769230769231,
+    "precision": 0.4642857142857143,
+    "f1": 0.49056603773584906,
+    "brier": 0.2708395928706014,
+    "tn": 11,
+    "fp": 15,
+    "fn": 12,
+    "tp": 13,
+    "threshold": 0.5189239728656527
+  },
+  "permutation": {
+    "observed_auc": 0.45846153846153853,
+    "p_value": 0.6897310268973103
+  }
+}

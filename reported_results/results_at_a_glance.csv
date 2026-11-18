@@ -1,0 +1,6 @@
+model,cohort1_accuracy,cohort1_auc,cohort2_accuracy,cohort2_auc
+GRU,29/65 (44.6%),0.526,30/51 (58.8%),0.537
+Static GNN,32/65 (49.2%),0.561,27/51 (52.9%),0.574
+GNN + GRU,37/65 (56.9%),0.481,25/51 (49.0%),0.392
+Connectivity logistic regression,32/65 (49.2%),0.566,24/51 (47.1%),0.425
+Paper-feature LASSO logistic regression,28/65 (43.1%),0.425,24/51 (47.1%),0.458

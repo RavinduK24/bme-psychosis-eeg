@@ -1,0 +1,33 @@
+{
+  "config_hash": "6346664270a48845",
+  "model": "logistic_regression",
+  "feature_set": "connectivity",
+  "n_features": 44,
+  "n_external": 51,
+  "status": "exploratory_external_complete",
+  "official_evaluation_sealed": false,
+  "threshold": 0.6022629350846405,
+  "threshold_source": "repeated_nested_oof",
+  "best_params": {
+    "model__C": 10.0
+  },
+  "accuracy": 0.47058823529411764,
+  "metrics": {
+    "roc_auc": 0.4246153846153846,
+    "balanced_accuracy": 0.4723076923076923,
+    "sensitivity": 0.56,
+    "specificity": 0.38461538461538464,
+    "precision": 0.4666666666666667,
+    "f1": 0.509090909090909,
+    "brier": 0.41861971172351814,
+    "tn": 10,
+    "fp": 16,
+    "fn": 11,
+    "tp": 14,
+    "threshold": 0.6022629350846405
+  },
+  "permutation": {
+    "observed_auc": 0.4246153846153846,
+    "p_value": 0.8226177382261773
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "config_hash": "6346664270a48845",
+  "model": "logistic_regression",
+  "feature_set": "connectivity",
+  "status": "complete",
+  "external_evaluation_authorized": false
+}
