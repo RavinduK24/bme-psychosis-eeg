@@ -53,18 +53,26 @@ def write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, indent=2, default=_json_ready), encoding="utf-8")
 
 
-def spd_apply(matrices: np.ndarray, transform) -> np.ndarray:
-    values, vectors = np.linalg.eigh(matrices)
-    values = np.maximum(values, 1e-12)
-    return np.einsum("...ij,...j,...kj->...ik", vectors, transform(values), vectors, optimize=True)
+def spd_apply(values: np.ndarray, vectors: np.ndarray) -> np.ndarray:
+    return np.einsum("...ij,...j,...kj->...ik", vectors, values, vectors, optimize=True)
 
 
 def logm_spd(matrices: np.ndarray) -> np.ndarray:
-    return spd_apply(matrices, np.log)
+    values, vectors = np.linalg.eigh(matrices)
+    # Only the logarithm needs a positive floor. Negative values are valid inputs to the exponential.
+    return spd_apply(np.log(np.maximum(values, 1e-12)), vectors)
 
 
 def expm_spd(matrices: np.ndarray) -> np.ndarray:
-    return spd_apply(matrices, np.exp)
+    values, vectors = np.linalg.eigh(matrices)
+    return spd_apply(np.exp(values), vectors)
+
+
+def require_matrix_exponential_round_trip() -> None:
+    sample = np.diag([0.5, 0.2, 0.1, 0.1, 0.05, 0.05])
+    restored = expm_spd(logm_spd(sample))
+    if not np.allclose(restored, sample, atol=1e-8):
+        raise RuntimeError("Matrix exponential does not invert the matrix logarithm")
 
 
 def region_index(channels: list[str]) -> dict[str, np.ndarray]:
@@ -521,6 +529,7 @@ def library_record() -> dict[str, str]:
 
 
 def main() -> None:
+    require_matrix_exponential_round_trip()
     OUT.mkdir(parents=True, exist_ok=True)
     for name in ("primary", "secondary", "dose_check", "cohort_check"):
         (OUT / name).mkdir(parents=True, exist_ok=True)
@@ -546,6 +555,8 @@ def main() -> None:
     if sorted(np.unique(acquisition, return_counts=True)[1].tolist()) != [9, 56]:
         counts = {str(k): int(v) for k, v in zip(*np.unique(acquisition, return_counts=True))}
         raise RuntimeError(f"Expected 56 and 9 acquisition counts, found {counts}")
+    if float(np.std(cohort1["covariance"])) < 1e-6:
+        raise RuntimeError("Person covariances have no variation, so the matrix exponential is still wrong")
     np.savez_compressed(
         OUT / "cohort1_person_covariances.npz",
         covariance=cohort1["covariance"],

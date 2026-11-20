@@ -1,13 +1,11 @@
-# Why this result stands
+# Why the corrected result stands
 
-The locked Riemannian model is the test that was chosen before seeing its accuracy. Cohort 1 AUC was 0.594, the interval was 0.444 to 0.742, and the label-permutation p-value was 0.169. The written rule needed the interval to start above 0.50 and p at or below 0.025. The rule failed, so Cohort 2 was not given a diagnosis score.
+The first Riemannian AUC of 0.594 is withdrawn. The matrix exponential clipped negative log-eigenvalues, every person matrix became the identity, and the classifier received no EEG information. After that function was corrected, the same locked model was rerun without any other change.
 
-The interval is wide because the sample is 42 Psychosis and 23 Control participants. The permutation result says an AUC of about 0.69 would have been needed for p to reach 0.025. This sample can miss a real effect of about that size. The result does not prove that no EEG difference exists.
+The corrected Cohort 1 AUC is 0.501 (interval 0.345 to 0.661), and the label-permutation p-value is 0.496. The written rule needed the interval to start above 0.50 and p at or below 0.025. The rule failed, so Cohort 2 was not given a diagnosis score. At the cutoff 0.5 the model was right for 37 of 65 people, below the 42 of 65 from calling everyone Psychosis.
 
-Accuracy at the cutoff 0.5 was 40 of 65. Predicting Psychosis for every person is right for 42 of 65, so the accuracy is below that simple rule. AUC is the result that the rule uses.
+The nine-feature model never used the broken function. It remains near chance (AUC 0.489, p 0.529) and was not a reason to open Cohort 2.
 
-The nine-feature model was also near chance (AUC 0.489, p 0.529) and was never a reason to open Cohort 2. Among 41 Cohort 1 Psychosis participants with a numeric dose, the Riemannian features did not predict dose (Spearman -0.084, p 0.569). The same features did not separate the two cohorts when diagnosis was ignored (AUC 0.478, interval 0.372 to 0.588).
+The corrected features do separate the recording groups. With diagnosis ignored, cohort membership has AUC 0.666 (interval 0.568 to 0.764). That is a shift between cohorts, not a psychosis marker. The dose association is Spearman -0.225. The saved p-value of 0.809 is one-sided for a positive correlation; the two-sided p-value is about 0.16. Neither supports putting dose into the classifier.
 
-Changing the 5-second window cannot meet the rule. Each person already contributes one averaged value, so overlap or a new window length does not add participants. A 50% overlap could move the AUC by about 0.01, or about 0.02 at most. The target still needs about 0.06 to 0.10. A 10-second window would produce about 29 windows and fail the existing 30-window rule. Lowering that rule after seeing the AUC would change the study to chase a result.
-
-Other models on the same 65 people would be extra looks after the result was known. They would not be a valid pass of this rule. More participants, in a new run locked before anyone sees its accuracy, is what could meet the original target. On this dataset the finished statement is an underpowered negative result: the locked model did not pass, and Cohort 2 stayed closed for diagnosis.
+A different window, a retuned penalty, or another architecture on these 65 people would be a new look after the result was known. The sample can miss a real AUC around 0.69. The finished claim is the corrected null: the locked model did not pass, the earlier 0.594 was a bug, and Cohort 2 stayed closed for diagnosis.

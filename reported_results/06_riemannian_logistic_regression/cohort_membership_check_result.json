@@ -1,7 +1,7 @@
 {
-  "auc": 0.47752639517345397,
-  "lower": 0.37164404223227754,
-  "upper": 0.5876395173453997,
+  "auc": 0.6657616892911011,
+  "lower": 0.5676923076923077,
+  "upper": 0.7638159879336348,
   "n_cohort1": 65,
   "n_cohort2": 51,
   "label": "cohort membership only; diagnosis was not used"
