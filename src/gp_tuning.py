@@ -60,7 +60,7 @@ def main():
             print(pd.read_csv(directory / "model_summary.csv").to_string(index=False))
             return
         spec = specification(config["project"]["seed"])
-        print("144 configurations per inner search; cohort 1 only", flush=True)
+        print("72 configurations per inner search; cohort 1 only", flush=True)
         result = nested_cv_evaluate(X, y, frame, {"gp_tuned": spec}, config)
         _save_nested_result(result, directory)
         draws = bootstrap_oof_predictions(result.predictions, config["validation"]["bootstrap_resamples"], config["project"]["seed"])
