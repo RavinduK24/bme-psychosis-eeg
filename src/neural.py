@@ -332,7 +332,24 @@ def run_neural(config, paths, architecture, explain=True):
             if not np.array_equal(saved["indices"], valid):
                 raise ValueError("Saved fold participants differ")
             scores, threshold, attrs = saved["scores"], float(saved["threshold"]), saved["attributes"]
-        metrics.append({"model": architecture, "repeat": repeat, "fold": fold, **classification_metrics(y[valid], scores, threshold)})
+        fold_result = {
+            "model": architecture,
+            "repeat": repeat,
+            "fold": fold,
+            **classification_metrics(y[valid], scores, threshold),
+        }
+        metrics.append(fold_result)
+        pd.DataFrame(metrics).to_csv(directory / "fold_metrics.csv", index=False)
+        print(
+            f"{architecture}: completed repeat {repeat + 1}/{validation['outer_repeats']}, "
+            f"fold {fold + 1}/{validation['outer_folds']} | "
+            f"n={len(valid)} | AUC={fold_result['roc_auc']:.3f} | "
+            f"balanced_accuracy={fold_result['balanced_accuracy']:.3f} | "
+            f"sensitivity={fold_result['sensitivity']:.3f} | "
+            f"specificity={fold_result['specificity']:.3f} | "
+            f"F1={fold_result['f1']:.3f} | threshold={threshold:.4f}",
+            flush=True,
+        )
         predictions.extend({"model": architecture, "participant_id": meta.iloc[i].participant_id, "label": int(y[i]), "score": float(score), "fold_threshold": threshold, "repeat": repeat, "fold": fold} for i, score in zip(valid, scores))
         if attrs.shape[1]:
             explanations.append(attrs)
