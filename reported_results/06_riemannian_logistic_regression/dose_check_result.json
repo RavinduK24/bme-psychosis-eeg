@@ -2,8 +2,8 @@
   "n": 41,
   "n_zero_dose": 16,
   "n_positive_dose": 25,
-  "spearman_rho": -0.0838370837196655,
-  "permutation_p": 0.5687156421789106,
+  "spearman_rho": -0.22530653433577127,
+  "permutation_p": 0.809095452273863,
   "ridge_alpha": 10.0,
   "feature_source": "84 Riemannian features, reference fit inside each training fold"
 }

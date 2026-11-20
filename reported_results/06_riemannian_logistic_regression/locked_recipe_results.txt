@@ -2,17 +2,17 @@ Locked-recipe results
 
 The primary model was Riemannian logistic regression with the settings fixed before this run. Cohort 1 has 65 participants. Cohort 2 was used for a diagnosis score only if the written Cohort 1 rule passed.
 
-Riemannian Cohort 1 AUC: 0.594 (interval 0.444 to 0.742).
-Permutation p: 0.1689. Success requires the interval to start above 0.50 and p at or below 0.025.
+Riemannian Cohort 1 AUC: 0.501 (interval 0.345 to 0.661).
+Permutation p: 0.4963. Success requires the interval to start above 0.50 and p at or below 0.025.
 Cohort 1 rule passed: False.
-At the fixed cutoff 0.5, Cohort 1 accuracy was 40 of 65.
+At the fixed cutoff 0.5, Cohort 1 accuracy was 37 of 65.
 
 Cohort 2 was not scored for diagnosis because the Cohort 1 rule failed.
 
 Nine-feature Cohort 1 AUC: 0.489 (interval 0.338 to 0.639). Permutation p: 0.5292. This model was not scored on Cohort 2.
 
-Dose check: among 41 Cohort 1 Psychosis participants with a numeric dose (16 zero, 25 above zero), Spearman correlation between predicted and recorded dose was -0.084. Permutation p: 0.5687.
+Dose check: among 41 Cohort 1 Psychosis participants with a numeric dose (16 zero, 25 above zero), Spearman correlation between predicted and recorded dose was -0.225. Permutation p: 0.8091.
 
-Cohort-membership check, using no diagnosis labels: AUC 0.478 (interval 0.372 to 0.588).
+Cohort-membership check, using no diagnosis labels: AUC 0.666 (interval 0.568 to 0.764).
 
 A near-chance primary result means this sample can miss an effect as large as about 0.69. It does not prove that no EEG difference exists.
