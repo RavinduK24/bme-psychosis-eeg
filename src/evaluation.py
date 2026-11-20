@@ -172,7 +172,7 @@ def nested_cv_evaluate(
                     "model": name,
                     "repeat": repeat,
                     "fold": fold,
-                    "best_params": json.dumps(search.best_params_, sort_keys=True),
+                    "best_params": json.dumps(search.best_params_, sort_keys=True, default=str),
                     **fold_result,
                 }
             )
