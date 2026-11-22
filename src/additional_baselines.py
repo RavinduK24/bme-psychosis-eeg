@@ -30,6 +30,30 @@ from .models import ModelSpec
 from .train import _feature_columns, _require_processed_coverage, _save_nested_result, _write_json
 
 
+def build_tabpfn_pipeline(n_features: int, seed: int) -> Pipeline:
+    """Construct only: no checkpoint download or model fitting.
+
+    Fix the published V2 model and run sequentially on CPU for a reproducible
+    small-cohort baseline. Imputation and optional selection are fold-local.
+    """
+    os.environ.setdefault("TABPFN_DISABLE_TELEMETRY", "1")
+    try:
+        from tabpfn import TabPFNClassifier
+        from tabpfn.constants import ModelVersion
+    except ImportError as exc:
+        raise RuntimeError("Install TabPFN: ../.venv/bin/python -m pip install -r requirements-tabpfn.txt") from exc
+    if n_features < 1:
+        raise ValueError("TabPFN needs at least one EEG feature")
+    steps = [("imputer", SimpleImputer(strategy="median", keep_empty_features=True))]
+    if n_features > 500:
+        steps.append(("selector", SelectKBest(score_func=f_classif, k=500)))
+    steps.append(("model", TabPFNClassifier.create_default_for_version(
+        ModelVersion.V2, device="cpu", random_state=seed, n_estimators=8,
+        balance_probabilities=True, n_preprocessing_jobs=1,
+    )))
+    return Pipeline(steps)
+
+
 WST_CHANNELS = (
     "F7", "F3", "F4", "F8", "T7", "C3", "Cz", "C4",
     "T8", "P7", "P3", "Pz", "P4", "P8", "O1", "O2",
@@ -172,22 +196,12 @@ def run_additional_baseline(config: Mapping[str, Any], paths: ProjectPaths, mode
         return {"model": model, "summary": pd.read_csv(directory / "model_summary.csv"), "baseline_dir": directory, "status": "already_complete"}
     development = _development(config, paths)
     if model == "tabpfn":
-        try:
-            from tabpfn import TabPFNClassifier
-            from tabpfn.constants import ModelVersion
-        except ImportError as exc:
-            raise RuntimeError("Install TabPFN dependencies: python -m pip install -r requirements-additional-baselines.txt") from exc
         columns = _feature_columns(development, feature_set)
         X = development[columns]
-        steps = [("imputer", SimpleImputer(strategy="median"))]
-        if len(columns) > 500:
-            steps.append(("selector", SelectKBest(score_func=f_classif, k=500)))
-        steps.append(("model", TabPFNClassifier.create_default_for_version(
-                ModelVersion.V2, device="auto", random_state=int(config["project"]["seed"]),
-                balance_probabilities=True, n_preprocessing_jobs=1,
-            )))
-        estimator = Pipeline(steps)
-        details = {"feature_set": feature_set, "feature_columns": columns, "tabpfn_version": "V2", "balance_probabilities": True, "max_selected_features": 500}
+        estimator = build_tabpfn_pipeline(len(columns), int(config["project"]["seed"]))
+        details = {"feature_set": feature_set, "feature_columns": columns,
+                   "tabpfn_version": "V2", "device": "cpu", "n_estimators": 8,
+                   "balance_probabilities": True, "max_selected_features": 500}
     else:
         X, counts = _wst_data(config, paths, development)
         estimator = SubjectEpochRandomForest(random_state=int(config["project"]["seed"]))

@@ -1,0 +1,141 @@
+project:
+  name: bme-psychosis-eeg
+  seed: 2026
+  feature_version: v6
+  drive_root: ./outputs
+  download_backend: http
+  raw_root: ./data
+  materialize_local_annex: false
+
+datasets:
+  development:
+    openneuro_id: ds003944
+    openneuro_version: 1.0.1
+    nemar_id: on003944
+    nemar_version: 1.0.0
+    expected_subjects: 82
+    expected_labels: {Psychosis: 50, Control: 32}
+  external:
+    openneuro_id: ds003947
+    openneuro_version: 1.0.1
+    nemar_id: on003947
+    nemar_version: 1.0.0
+    expected_subjects: 61
+    expected_labels: {Psychosis: 31, Control: 30}
+  acquisition_2_in_development:
+    - sub-2140A
+    - sub-2170A
+    - sub-2174A
+    - sub-2176A
+    - sub-2177A
+    - sub-2184A
+    - sub-2193A
+    - sub-2214A
+    - sub-2217A
+    - sub-2221A
+
+preprocessing:
+  montage: colin27_1005
+  notch_frequency: 60.0
+  l_freq: 1.0
+  h_freq: 40.0
+  ica_h_freq: 100.0
+  target_sfreq: 250.0
+  edge_crop_seconds: 2.0
+  window_seconds: 5.0
+  flat_range_uv: 1.0
+  bad_log_power_z: 5.0
+  low_correlation_threshold: 0.4
+  max_bad_channel_fraction: 0.2
+  ica_variance_fraction: 0.99
+  ica_max_components: 30
+  ica_fit_max_seconds: 120.0
+  ica_max_excluded_components: 3
+  iclabel_probability_threshold: 0.8
+  iclabel_exclude_labels:
+    - muscle artifact
+    - eye blink
+    - heart beat
+    - line noise
+    - channel noise
+  epoch_peak_to_peak_uv: 300.0
+  epoch_flat_std_uv: 0.5
+  epoch_rms_z: 5.0
+  min_valid_windows: 30
+  min_valid_fraction: 0.5
+  welch_segment_seconds: 2.0
+  welch_overlap_fraction: 0.5
+  entropy_features: [spectral_entropy]
+  statistical_features: [variance_uv2, rms_uv, peak_to_peak_uv, skewness, kurtosis]
+  paper_cissa_components: 9
+  paper_cissa_embedding_length: 250
+  bands:
+    delta: [1.0, 4.0]
+    theta: [4.0, 8.0]
+    alpha: [8.0, 13.0]
+    beta: [13.0, 30.0]
+
+validation:
+  n_jobs: 2
+  outer_folds: 4
+  outer_repeats: 5
+  inner_folds: 3
+  bootstrap_resamples: 2000
+  permutation_resamples: 10000
+  simplicity_tolerance_auc: 0.02
+  top_k: [10, 20]
+
+models:
+  paper_lasso:
+    C: [0.01, 0.1, 1.0]
+  logistic_regression:
+    C: [0.01, 0.1, 1.0, 10.0]
+  linear_svm:
+    C: [0.01, 0.1, 1.0, 10.0]
+  rbf_svm:
+    C: [0.1, 1.0, 10.0]
+    gamma: [scale, 0.01, 0.001]
+  gaussian_process:
+    length_scale: [0.1, 1.0, 10.0]
+  random_forest:
+    n_estimators: [500]
+    max_depth: [3, 5, null]
+    min_samples_leaf: [2, 5]
+  xgboost:
+    n_estimators: [100, 300]
+    max_depth: [2, 3]
+    learning_rate: [0.03, 0.1]
+    subsample: 0.8
+    colsample_bytree: 0.8
+
+# Small neural prototypes; inherit participant-level CV settings above.
+neural:
+  run_name: prototype_v1
+  feature_set: proposal
+  graph: spatial
+  graph_neighbors: 4
+  hidden_sizes: [16, 32]
+  learning_rate: 0.001
+  weight_decay: 0.01
+  dropout: 0.3
+  batch_size: 8
+  max_epochs: 60
+  patience: 8
+  max_windows: null
+  attribution_steps: 16
+  device: auto
+
+# Direct artifact-cleaned EEG models. Every loss term and prediction is at
+# participant level: window embeddings are pooled before classification.
+raw_neural:
+  run_name: raw_v1
+  widths: [8, 16]
+  learning_rate: 0.001
+  weight_decay: 0.01
+  dropout: 0.3
+  batch_size: 2
+  max_epochs: 30
+  patience: 5
+  max_windows: 30
+  downsample_factor: 2
+  device: auto

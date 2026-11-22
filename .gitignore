@@ -55,3 +55,7 @@ Thumbs.db
 !reported_results/**/*.npy
 !reported_results/**/*.npz
 !reported_results/**/*.joblib
+
+/configs/local.yaml
+
+*.log

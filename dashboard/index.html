@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EEG Study Dashboard</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="study-data.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<header class="mast"><div class="wrap bar"><a class="brand" href="waveform.html"><span class="mark" aria-hidden="true">∿</span> EEG Study Dashboard</a><span class="tag">BME research demo</span></div></header>
+<main class="wrap">
+  <section class="intro"><p class="eyebrow">RESTING-STATE EEG · PSYCHOSIS STUDY</p><h1>Compare model performance</h1><p>Review how the five models performed on an independent cohort.</p></section>
+  <nav aria-label="Dashboard views"><a href="waveform.html">Upload waveform</a><a href="#performance" aria-current="page">Model performance</a></nav>
+  <section id="performance" class="page">
+    <div class="card">
+      <div class="split"><div><h2>Model performance</h2><p>65 participants in development cross-validation · 51 in the independent test cohort</p></div></div>
+      <div class="table-wrap"><table><caption class="sr-only">Performance of five EEG models</caption><thead><tr><th scope="col">Model</th><th scope="col">Cohort 1 AUC</th><th scope="col">Cohort 2 AUC</th><th scope="col">Cohort 2 95% CI</th><th scope="col">Balanced accuracy</th><th scope="col">Sensitivity</th><th scope="col">Specificity</th></tr></thead><tbody id="metrics"></tbody></table></div>
+      <p class="footnote">All cohort 2 ROC-AUC confidence intervals include 0.50, the chance reference.</p>
+    </div>
+    <div class="card matrix-card">
+      <div class="split"><div><h2>Cohort 2 classification counts</h2><p>Decisions use the threshold fixed from cohort 1.</p></div><label class="model">Model<select id="matrix-model"></select></label></div>
+      <div class="table-wrap"><table><caption class="sr-only">Confusion matrix for the selected model</caption><thead><tr><th scope="col">Recorded study label</th><th scope="col">Predicted control</th><th scope="col">Predicted psychosis</th></tr></thead><tbody id="matrix"></tbody></table></div>
+    </div>
+  </section>
+</main>
+<footer class="wrap">BME EEG study · Saved aggregate study results</footer>
+</body>
+</html>

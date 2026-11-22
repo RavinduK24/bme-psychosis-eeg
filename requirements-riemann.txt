@@ -1,0 +1,2 @@
+# Install into the existing project environment after requirements.txt.
+pyriemann==0.11
