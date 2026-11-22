@@ -47,6 +47,17 @@ def load_config(path: str | Path = "configs/base.yaml") -> dict[str, Any]:
         config = yaml.safe_load(handle)
     if not isinstance(config, dict):
         raise ValueError("Configuration root must be a mapping")
+    parent = config.pop("extends", None)
+    if parent is not None:
+        base = load_config(Path(path).parent / parent)
+        def merge(target, updates):
+            for key, value in updates.items():
+                if isinstance(value, dict) and isinstance(target.get(key), dict):
+                    merge(target[key], value)
+                else:
+                    target[key] = value
+        merge(base, config)
+        config = base
     return config
 
 

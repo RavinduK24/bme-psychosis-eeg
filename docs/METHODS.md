@@ -26,14 +26,14 @@ Classical CV must be rerun if interrupted before its results are saved.
 
 ## Preprocessing and features
 
-The existing proposal implementation uses canonical common EEG electrodes,
-a standard montage, 60 Hz notch, 1–40 Hz FIR bandpass, resampling to 250 Hz,
+The current preprocessing uses canonical common EEG electrodes,
+a standard montage, 60 Hz notch, 0.5–45 Hz FIR bandpass, resampling to 250 Hz,
 automatic bad-channel detection/interpolation, average reference, extended
 Infomax ICA and ICLabel. ICA uses up to 30 components and fits on at most the
 first 120 seconds of a parallel 1–100 Hz copy; at most three high-confidence
 artifact components are removed. This meets ICLabel's passband recommendation
-while the saved modelling features retain the proposal's 1–40 Hz band. The
-60 Hz notch is applied to both copies before filtering.
+The 60 Hz notch is applied to both copies before filtering. These settings are
+project-wide and do not reproduce the source paper's full artifact pipeline.
 
 After trimming two seconds at each edge, use non-overlapping **5-second**
 windows. Reject amplitude/flatness/RMS outliers and require at least 30 valid
@@ -47,13 +47,13 @@ Every accepted subject has tensors `(windows, electrodes, features)`:
 | Saved array | Features per electrode |
 |---|---|
 | `x_clean_eeg` | artifact-cleaned waveform samples in volts for each valid 5-second window |
-| `x_relative` | delta, theta, alpha, beta / total 1–40 Hz power |
+| `x_relative` | delta, theta, alpha, beta / total 0.5–45 Hz power |
 | `x_log_absolute` | log10 absolute power in the same bands |
 | `x_entropy` | normalized spectral entropy |
 | `x_statistical` | variance, RMS, peak-to-peak, skewness, excess kurtosis |
 | `x_connectivity` | participant-level debiased squared wPLI matrices for delta, theta, alpha and beta |
-| `x_paper_raw` | 38 paper-derived features per valid window/electrode |
-| `x_paper_cissa` | the same 38 features for each of nine ciSSA components per valid window/electrode |
+| `x_paper_raw` | 38 paper-derived features per electrode from the first 180 seconds |
+| `x_paper_cissa` | the same 38 features for each of nine ciSSA components from the first 180 seconds |
 
 The primary `proposal` representation concatenates relative power, entropy and
 statistics (10 features per electrode). Classical models average all valid
@@ -63,14 +63,14 @@ replaces relative power with log-absolute power. Original window indices are
 retained. No diagnosis, age, sex or acquisition identifier enters primary EEG
 prediction. Missing/non-finite neural tensors are rejected, not silently filled.
 
-The direct-waveform branch does not use any derived feature arrays. It reads
-only `x_clean_eeg`, deterministically retains up to 30 evenly spaced valid
-windows, and downsamples 250 Hz to 125 Hz for tractable local training. Channel
-means and standard deviations are estimated with equal participant weight using
-the current training fold only. EEGNet, a compact 1D CNN, or a TCN encodes each
-window; window embeddings are averaged before one participant-level logit and
-class-weighted binary loss. Windows therefore never become nominally independent
-samples and cannot cross participant folds.
+The direct-waveform branch does not use derived feature arrays. It reads all
+valid 250 Hz `x_clean_eeg` windows. Channel means and standard deviations are
+estimated with equal participant weight using the current training fold only.
+Reference EEGNet, ShallowFBCSPNet, Deep4Net, and EEG Conformer encoders are
+available alongside project CNN/TCN baselines. Window embeddings are averaged
+before one participant-level logit and class-weighted binary loss. This pooling
+and the participant head adapt trial-level reference models to the available
+labels; the author training and augmentation recipes are not reproduced.
 
 The `connectivity` representation derives 44 compact participant-level features
 from the four wPLI matrices. Each band contributes mean and standard deviation
@@ -82,17 +82,14 @@ are retained in subject artifacts but the 4,900 individual edges do not enter
 the classical models. This avoids an unstable edge-wise feature expansion in
 the small development cohort.
 
-`paper_raw` and `paper_cissa` are paper-derived exploratory representations.
-They calculate Shannon, log-energy, Tsallis (q=2/3), and Renyi (alpha=2/3)
-entropy; 17 amplitude/Hjorth/Teager statistics; and AR(10), four-band power,
-and alpha/theta features. `paper_cissa` uses a 250-sample embedding-frequency
-grid to partition the circulant Fourier reconstruction into nine ordered
-components, which must reconstruct each input window within floating-point
-tolerance. As the paper does not publish all ciSSA hyperparameters, this is a
-documented leakage-safe adaptation, not an exact replication. Each participant
-representation is averaged over valid windows then passed through median
-imputation, standardization, and class-balanced L1-logistic selection fitted
-only to the current training fold. Inner CV selects C from 0.01, 0.1, and 1.0.
+`paper_raw` and `paper_cissa` follow the published FEP feature recipe on the
+first 180 seconds of the cleaned continuous recording. CiSSA uses the
+authors' trajectory matrix, Fourier projection, diagonal averaging, and
+conjugate-frequency grouping, ported from their MATLAB reference. The paper
+does not specify the embedding length or numerical grouping, so length 250 and
+nine contiguous frequency groups remain explicit adaptations. Features then
+use the existing participant-level nested CV and fold-local L1 logistic
+selection.
 
 The proposal diagram's 10-second windows and single train/validation/test split
 are not the executable defaults: this prototype retains the previously agreed
@@ -106,7 +103,7 @@ their compact summaries provide a separate functional-connectivity analysis.
 |---|---|
 | Dummy | Stratified class draws, chance comparator |
 | Logistic regression | L2, balanced class weights |
-| Linear / RBF SVM | Standardized participant features, training-only probability fitting |
+| Linear / RBF SVM | Standardized participant features, decision margins for AUC |
 | Random forest | Balanced weights, shallow-depth/min-leaf grid |
 | XGBoost | Small depth/tree/learning-rate grid with fold-local balanced sample weights |
 | Gaussian process | Fixed RBF length-scale candidates with deterministic fold-local minority oversampling |
@@ -154,7 +151,9 @@ The outer refit uses that fixed epoch count and does not inspect outer labels.
 Early stopping and configuration selection reuse inner validation data, which
 is why inner AUC is a tuning score, not a reported generalization estimate.
 
-Internal AUC and Brier use participant-averaged outer OOF probabilities.
+Internal AUC uses participant-averaged outer OOF scores. Brier score is
+reported only when model outputs are probabilities; SVM decision margins are
+not clipped and mislabeled as probabilities.
 Internal threshold-dependent metrics use votes from each outer fold's
 training-derived threshold. A separate threshold derived from pooled development
 OOF scores is frozen for external use; its in-sample threshold performance is
@@ -228,11 +227,10 @@ probability is the participant score. Nested CV splits participants before
 any learned preprocessing. Extraction is cached per participant with the
 preprocessing hash and scattering settings.
 
-The paper's 0.5–45 Hz filter, 50 Hz notch, own artifact rejection, and LOSO
-evaluation differ from this project's preexisting 1–40 Hz, 60 Hz notch,
-ICA-cleaned five-second QC and repeated nested participant CV. This is a
-transfer of the feature and classifier method, not a replication of the
-paper's reported performance.
+The paper's 50 Hz notch, artifact rejection, and LOSO evaluation differ from
+this project's 60 Hz notch, ICLabel-assisted cleaning, five-second QC and
+repeated nested participant CV. This transfers the feature and classifier
+method, not the paper's full preprocessing or reported performance.
 
 EEGPT adds a frozen-encoder, linear-probe baseline. The Braindecode port loads
 the authors' pretrained `target_encoder`; only its channel-matched output is

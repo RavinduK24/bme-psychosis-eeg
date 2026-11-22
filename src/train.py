@@ -193,7 +193,10 @@ def prepare_manifest(config: Mapping[str, Any], paths: ProjectPaths, download: b
     _write_json(validation, paths.processed / "manifest_validation.json")
     if not validation["ok"]:
         raise ValueError("Dataset validation failed: " + "; ".join(validation["problems"]))
-    channels = common_eeg_channels(manifest)
+    excluded = {name.casefold() for name in config["preprocessing"].get("exclude_channels", [])}
+    channels = [name for name in common_eeg_channels(manifest) if name.casefold() not in excluded]
+    if not channels:
+        raise ValueError("Channel exclusions removed every common EEG channel")
     save_feature_schema(channels, list(config["preprocessing"]["bands"]), paths.processed)
     return manifest, validation
 
@@ -204,12 +207,25 @@ def run_preprocessing(
     *,
     limit: int | None = None,
     force: bool = False,
+    role: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     manifest_path = paths.processed / "manifest.parquet"
     manifest = pd.read_parquet(manifest_path)
     channels_path = paths.processed / "channels.json"
     channels = json.loads(channels_path.read_text(encoding="utf-8")) if channels_path.exists() else common_eeg_channels(manifest)
-    updated, report = preprocess_manifest(manifest, config, channels, paths.processed / "subjects", limit=limit, force=force)
+    excluded = {name.casefold() for name in config["preprocessing"].get("exclude_channels", [])}
+    expected = [name for name in common_eeg_channels(manifest) if name.casefold() not in excluded]
+    if channels != expected:
+        raise ValueError("Channel schema differs from configuration; run manifest in a separate feature version first")
+    updated, report = preprocess_manifest(
+        manifest,
+        config,
+        channels,
+        paths.processed / "subjects",
+        limit=limit,
+        force=force,
+        role=role,
+    )
     save_manifest(updated, manifest_path)
     report.to_csv(paths.processed / "qc_summary.csv", index=False)
     aggregate_subject_artifacts(updated, paths.processed / "subjects", paths.processed / "features_subject.parquet")
@@ -695,6 +711,7 @@ def build_parser() -> argparse.ArgumentParser:
     preprocess = subcommands.add_parser("preprocess")
     preprocess.add_argument("--limit", type=int, default=None)
     preprocess.add_argument("--force", action="store_true")
+    preprocess.add_argument("--role", choices=["development", "external"], default=None)
     baseline = subcommands.add_parser("baseline")
     feature_sets = [
         "proposal", "proposal_log_absolute", "relative", "log_absolute",
@@ -709,11 +726,42 @@ def build_parser() -> argparse.ArgumentParser:
     external.add_argument("--feature-set", choices=[item for item in feature_sets if item not in {"paper_raw", "paper_cissa", "wavelet_scattering", "eegpt_frozen"}], default="proposal")
     neural = subcommands.add_parser("neural")
     neural.add_argument("architecture", choices=["gru", "gnn", "gnn_gru"])
-    neural.add_argument("--external", action="store_true")
+    neural_mode = neural.add_mutually_exclusive_group()
+    neural_mode.add_argument("--external", action="store_true")
+    neural_mode.add_argument("--training-metrics", action="store_true")
     neural.add_argument("--skip-explanations", action="store_true")
     raw_neural = subcommands.add_parser("raw-neural")
     raw_neural.add_argument("architecture", choices=["eegnet", "cnn", "tcn", "shallow_convnet", "deep_convnet", "eeg_conformer"])
     raw_neural.add_argument("--external", action="store_true")
+    window_diagnostic = subcommands.add_parser("window-diagnostic")
+    window_diagnostic.add_argument("--model", choices=["rbf_svm", "gpc"], default="rbf_svm")
+    window_diagnostic.add_argument("--rebuild-features", action="store_true")
+    window_diagnostic.add_argument("--permute-labels", action="store_true")
+    window_diagnostic.add_argument("--permutation-repeats", type=int, default=0)
+    tiny_30s = subcommands.add_parser("tiny-30s")
+    tiny_30s.add_argument("architecture", choices=["gru", "gnn", "gnn_gru", "deepset"])
+    top5_30s = subcommands.add_parser("top5-30s")
+    top5_mode = top5_30s.add_mutually_exclusive_group()
+    top5_mode.add_argument("--external", action="store_true")
+    top5_mode.add_argument("--explain", action="store_true")
+    top5_mode.add_argument("--statistics", action="store_true")
+    top5_30s.add_argument("--permutations", type=int, default=10000)
+    top5_30s.add_argument("--bootstraps", type=int, default=5000)
+    refine = subcommands.add_parser("refine-30s")
+    refine.add_argument("--repeats", type=int, default=1,
+                        help="Outer CV repeats; default 1 for the bounded quick run")
+    ensemble = subcommands.add_parser("ensemble-30s")
+    ensemble.add_argument("--repeats", type=int, default=1)
+    ensemble.add_argument("--external", action="store_true")
+    stacking = subcommands.add_parser("stacking-30s")
+    stacking.add_argument("--repeats", type=int, default=1)
+    stacking.add_argument("--external", action="store_true")
+    advanced = subcommands.add_parser("advanced-30s")
+    advanced.add_argument("experiment", choices=["deepset", "bagged-gru", "compact-spectral", "riemannian"])
+    advanced.add_argument("--repeats", type=int, default=1)
+    advanced.add_argument("--external", action="store_true")
+    domain_analysis = subcommands.add_parser("domain-analysis")
+    domain_analysis.add_argument("--repeats", type=int, default=5)
     return parser
 
 
@@ -726,7 +774,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         _, validation = prepare_manifest(config, paths, download=args.download)
         print(json.dumps(validation, indent=2))
     elif args.command == "preprocess":
-        _, report = run_preprocessing(config, paths, limit=args.limit, force=args.force)
+        _, report = run_preprocessing(
+            config,
+            paths,
+            limit=args.limit,
+            force=args.force,
+            role=args.role,
+        )
         print(report.to_string(index=False))
     elif args.command == "baseline":
         if not args.model and args.feature_set in {"paper_raw", "paper_cissa", "wavelet_scattering", "eegpt_frozen"}:
@@ -750,12 +804,67 @@ def main(argv: Sequence[str] | None = None) -> None:
         output = run_external_validation(config, paths, feature_set=args.feature_set)
         print(output["metrics"].to_string(index=False))
     elif args.command == "neural":
-        from .neural import run_neural, evaluate_neural_external
-        result = evaluate_neural_external(config, paths, args.architecture) if args.external else run_neural(config, paths, args.architecture, explain=not args.skip_explanations)
+        from .neural import evaluate_neural_external, evaluate_neural_training, run_neural
+        if args.external:
+            result = evaluate_neural_external(config, paths, args.architecture)
+        elif args.training_metrics:
+            result = evaluate_neural_training(config, paths, args.architecture)
+        else:
+            result = run_neural(config, paths, args.architecture, explain=not args.skip_explanations)
         print(result.to_string(index=False))
     elif args.command == "raw-neural":
         from .raw_neural import evaluate_raw_neural_external, run_raw_neural
         result = evaluate_raw_neural_external(config, paths, args.architecture) if args.external else run_raw_neural(config, paths, args.architecture)
+        print(result.to_string(index=False))
+    elif args.command == "window-diagnostic":
+        from .window_diagnostic import run_window_diagnostic
+        result = run_window_diagnostic(
+            config,
+            paths,
+            model=args.model,
+            rebuild_features=args.rebuild_features,
+            permute_labels=args.permute_labels,
+            permutation_repeats=args.permutation_repeats,
+        )
+        print(result.to_string(index=False))
+    elif args.command == "tiny-30s":
+        from .tiny_30s import run_tiny_30s
+        result = run_tiny_30s(config, paths, args.architecture)
+        print(result.to_string(index=False))
+    elif args.command == "advanced-30s":
+        from .advanced_30s import run_sequence_experiment, run_classical_experiment
+        if args.experiment in {"deepset", "bagged-gru"}:
+            result = run_sequence_experiment(config, paths, args.experiment, args.repeats, args.external)
+        else:
+            result = run_classical_experiment(config, paths, args.experiment, args.repeats, args.external)
+        print(result.to_string(index=False))
+    elif args.command == "stacking-30s":
+        from .ensemble_30s import run_stacking
+        result = run_stacking(config, paths, args.repeats, args.external)
+        print(result.to_string(index=False))
+    elif args.command == "ensemble-30s":
+        from .ensemble_30s import run_ensemble
+        result = run_ensemble(config, paths, args.repeats, args.external)
+        print(result.to_string(index=False))
+    elif args.command == "refine-30s":
+        from .refine_30s import run_refinement
+        result = run_refinement(config, paths, repeats=args.repeats)
+        print(result.to_string(index=False))
+    elif args.command == "top5-30s":
+        from .top5_30s import run_top5_30s, run_top5_30s_external
+        if args.statistics:
+            from .top5_statistics import run_external_statistics
+            result = run_external_statistics(config, paths, args.permutations, args.bootstraps)
+        elif args.explain:
+            from .top5_explain import run_top5_explanations
+            result = run_top5_explanations(config, paths)
+        else:
+            result = run_top5_30s_external(config, paths) if args.external else run_top5_30s(config, paths)
+        print(result.to_string(index=False))
+    elif args.command == "domain-analysis":
+        from .domain_analysis import run_domain_analysis
+        result = run_domain_analysis(config, paths, repeats=args.repeats)
+        print("\nDomain performance:")
         print(result.to_string(index=False))
 
 

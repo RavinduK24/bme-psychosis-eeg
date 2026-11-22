@@ -22,7 +22,7 @@ from sklearn.utils.class_weight import compute_sample_weight
 from sklearn.utils.validation import check_is_fitted
 
 
-SCORE_VERSION = "decision_margin_first_v2"
+SCORE_VERSION = "native_continuous_scores_v3"
 
 
 @dataclass(frozen=True)
@@ -238,13 +238,13 @@ def build_model_registry(
         ),
         "linear_svm": ModelSpec(
             "linear_svm",
-            _scaled_pipeline(SVC(kernel="linear", class_weight="balanced", probability=True, random_state=seed), feature_selection=feature_selection, seed=seed),
+            _scaled_pipeline(SVC(kernel="linear", class_weight="balanced", probability=False, random_state=seed), feature_selection=feature_selection, seed=seed),
             {"model__C": list(grids["linear_svm"]["C"]), **selector_grid},
             2,
         ),
         "rbf_svm": ModelSpec(
             "rbf_svm",
-            _scaled_pipeline(SVC(kernel="rbf", class_weight="balanced", probability=True, random_state=seed), feature_selection=feature_selection, seed=seed),
+            _scaled_pipeline(SVC(kernel="rbf", class_weight="balanced", probability=False, random_state=seed), feature_selection=feature_selection, seed=seed),
             {
                 "model__C": list(grids["rbf_svm"]["C"]),
                 "model__gamma": list(grids["rbf_svm"]["gamma"]),
@@ -309,7 +309,7 @@ def build_model_registry(
         registry["paper_svm"] = ModelSpec(
             "paper_svm",
             _scaled_pipeline(
-                SVC(kernel="rbf", class_weight="balanced", probability=True, random_state=seed),
+                SVC(kernel="rbf", class_weight="balanced", probability=False, random_state=seed),
                 feature_selection=feature_selection, seed=seed,
             ),
             {
@@ -348,13 +348,13 @@ def build_model_registry(
 
 
 def continuous_scores(estimator: Any, X: Any) -> np.ndarray:
-    # GridSearchCV's roc_auc scorer uses the decision margin when available.
-    # SVC probabilities have an additional calibration fit and can even reverse
-    # the ranking on small folds; use the same score for all AUROC evaluations.
-    if hasattr(estimator, "decision_function"):
-        return np.asarray(estimator.decision_function(X), dtype=float)
+    # Probability-producing estimators retain calibrated/probabilistic metrics.
+    # SVC is configured with probability=False, so it falls through to its
+    # decision margin and remains consistent with ROC-AUC model selection.
     if hasattr(estimator, "predict_proba"):
         return np.asarray(estimator.predict_proba(X))[:, 1]
+    if hasattr(estimator, "decision_function"):
+        return np.asarray(estimator.decision_function(X), dtype=float)
     return np.asarray(estimator.predict(X), dtype=float)
 
 

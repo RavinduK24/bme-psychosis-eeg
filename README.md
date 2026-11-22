@@ -1,170 +1,154 @@
-# Cross-cohort EEG student prototype
+# Cross-cohort EEG classification
 
-This repository contains a Colab-oriented, leakage-safe baseline pipeline for
-OpenNeuro datasets `ds003944` and `ds003947`. It downloads persistent raw data
-to Google Drive, validates and preprocesses BrainVision EEG, extracts compact
-electrode-by-band spectral features, and evaluates classical models internally
-and on a frozen external cohort.
+### Advanced 30-second experiments
 
-The prototype includes seven classical baselines plus GRU, spatial GNN and
-GNN+GRU models. It uses participant-level validation and a frozen external cohort.
-See [Colab instructions](docs/COLAB.md), [methods and limitations](docs/METHODS.md)
-and the [report guide](docs/REPORT_GUIDE.md).
+The following development-only commands use four participant-level outer folds
+and one repeat by default. Add `--external` only after the corresponding Cohort
+1 run completes; add the same `--repeats N` to both commands when changing the
+repeat count. All artifacts are stored separately under `advanced_30s`.
+
+```powershell
+python -u -m src.train --root outputs advanced-30s deepset
+python -u -m src.train --root outputs advanced-30s bagged-gru
+python -u -m src.train --root outputs advanced-30s compact-spectral
+python -u -m src.train --root outputs advanced-30s riemannian
+```
+
+`deepset` treats each participant's 30-second windows as an unordered set.
+`bagged-gru` selects one architecture size per training fold, then averages five
+fixed-seed GRUs; its threshold comes from five-seed inner OOF averages.
+`compact-spectral` extracts 17 replacement features per segment: log-relative
+delta/theta/alpha/beta power for three macro-regions, three linear aperiodic
+slope proxies, and posterior alpha peak frequency/residual. The slope is an
+explicit four-band linear proxy, not a full specparam/FOOOF decomposition.
+`riemannian` extracts four Ledoit-Wolf covariance matrices from six regional
+signals, aggregates segments by log-Euclidean mean, and learns each tangent
+reference inside the training fold. Advanced feature extraction reuses cleaned
+artifacts and does not rerun ICA or raw preprocessing.
+
+### Exploratory GRU + GPC ensemble
+
+`python -u -m src.train --root outputs ensemble-30s` evaluates a fixed 50/50
+probability average of the original tiny GRU and regional median+IQR GPC.
+Both components are tuned within each outer training set; ensemble thresholds
+come from their inner out-of-fold predictions. Component and ensemble metrics
+are reported on identical held-out participants. Default: four folds, one repeat;
+use `--repeats 5` for five repeats. Completed outer folds resume on rerun.
+The final full-development components and development OOF thresholds are saved
+under `ensemble_30s/gru_gpc_equal_v1_r1` in the versioned results folder.
+After training, `python -u -m src.train --root outputs ensemble-30s --external`
+evaluates these locks using the existing external 30-second cache. Pass the same
+`--repeats` value for training and external evaluation. This is an exploratory
+follow-up: the component pairing was proposed after inspecting prior external
+results. Existing original-five and refinement results are preserved.
+
+### Nested GRU + GPC stacking
+
+`python -u -m src.train --root outputs stacking-30s` compares GPC, GRU, their
+fixed 50/50 average, and a ridge-logistic stack. Within every participant-level
+outer training fold, base-model out-of-fold probabilities form the only two
+meta-features. A fixed `C=0.1` L2 logistic meta-model is cross-fitted again to
+select its threshold; it receives no original EEG features. Base models are
+then refit on the full outer training fold before scoring untouched outer-fold
+participants. Default: four folds and one repeat; completed folds resume.
+
+After Cohort 1 completes, run
+`python -u -m src.train --root outputs stacking-30s --external`. The full
+development stack is refit from cross-fitted Cohort 1 probabilities and frozen
+before Cohort 2 scoring. Use the same `--repeats` value for both commands.
+Artifacts are separate under `stacking_30s/gru_gpc_ridge_v1_r1`. This is an
+exploratory follow-up because the components were chosen after the earlier
+external comparison.
+
+Run `python -u -m src.train --root outputs top5-30s --statistics` after the
+original five-model external evaluation for coverage checks, fixed-score AUC
+permutation tests (Holm-adjusted), paired stratified bootstrap differences,
+and descriptive GRU/GPC calibration bins. Defaults: 10,000 permutations and
+5,000 bootstrap draws, configurable with `--permutations` and `--bootstraps`.
+Outputs go to `top5_30s/regional_robust_v1/external/statistics` under the
+versioned results directory. No models are refit or thresholds changed.
+Attribution-stability bootstrap intervals are not included in this command.
+
+### Bounded Cohort-1 refinement
+
+`python -u -m src.train --root outputs refine-30s` runs the four classical
+shortlisted pipelines and tiny GRU, plus logistic and dummy references, using
+only the cached development 30-second features. It uses 4 outer folds, 1 repeat
+and 2 inner folds; `--repeats 5` provides a longer repeated analysis.
+Region count (1/3/6), scaling and hyperparameters are selected inside inner CV.
+The three pooled groups are frontocentral, bilateral temporal and posterior;
+pooling weights the original regional means equally. Median/IQR are computed
+after spatial pooling. Classical grids are exhaustive; GRU uses 12 fixed-seed
+candidates from region count, hidden size, learning rate, dropout and weight
+decay, capped at 20 epochs with inner-fold early stopping. This bounded search
+does not guarantee improvement or completion within one hour.
+Results and final development locks are stored separately under
+`results/v7_reference/refine_30s/bounded_v1_r1` (beneath the selected root).
+Completed classical models and GRU outer folds resume on rerun. Fold metrics
+use inner-selected thresholds; aggregate decisions use outer-fold votes.
+The second final GRU seed is a sensitivity lock, not a selected model or an
+evaluated ensemble. This command does not evaluate Cohort 2 or run explanations.
+
+Leakage-aware EEG preprocessing and participant-level model evaluation for
+OpenNeuro cohorts `ds003944` (development) and `ds003947` (external). The code
+downloads pinned NEMAR releases, validates BrainVision recordings, extracts
+features, and evaluates classical and neural classifiers with nested
+participant-level cross-validation.
+
+See [Colab instructions](docs/COLAB.md), [methods and limitations](docs/METHODS.md),
+[reference EEG architectures](docs/neural_models.md), and the [report guide](docs/REPORT_GUIDE.md).
 
 ## Workflow
 
-Run the notebooks in order:
+Run notebooks in order: data validity, preprocessing, baseline, GRU, static
+GNN, GNN+GRU, model comparison, then external validation. The neural ablation
+notebook is optional. Existing local datasets may be placed in
+`data/on003944` and `data/on003947`; set `project.raw_root` and use
+`DOWNLOAD=False`.
 
-1. `notebooks/BME_data_validity.ipynb`
-2. `notebooks/BME_preprocessing.ipynb`
-3. `notebooks/BME_baseline.ipynb`
-4. `notebooks/BME_gru.ipynb`
-5. `notebooks/BME_static_gnn.ipynb`
-6. `notebooks/BME_gnn_gru.ipynb`
-7. `notebooks/BME_neural_ablations.ipynb` (optional, development only)
-8. `notebooks/BME_model_comparison.ipynb`
-9. `notebooks/BME_external_validation.ipynb`
+Install with `pip install -r requirements.txt -r requirements-neural.txt`.
+In Colab, clone the repository and install the same requirements. Raw data, processed artifacts,
+and model results are kept outside Git. Output folders are versioned by
+`project.feature_version`; the current configuration uses `v7_reference`.
+Changing preprocessing or model defaults requires reprocessing and writes to a
+new versioned output folder, preserving earlier results for comparison.
 
-Existing local datasets can live in `data/on003944` and `data/on003947`.
-Set `project.raw_root` or notebook `RAW_ROOT` to their parent folder and use
-`DOWNLOAD=False`. Files must be readable payloads, not broken annex links.
+## Analysis rules
 
-In Colab, mount Google Drive and set `project.drive_root` in
-`configs/base.yaml` if the default path is unsuitable. The default layout is:
+- Participants are the independent samples; windows never cross folds.
+- Development model selection and threshold selection finish before the
+  external cohort is evaluated.
+- Imputation, scaling, feature selection, and model fitting are fold-local.
+- QC rules and model grids are specified in `configs/base.yaml`; QC does not
+  use diagnosis or classifier performance.
+- The proposal feature set combines relative band power, spectral entropy,
+  and time-domain statistics. Separate feature sets cover connectivity and the
+  published FEP paper's raw/ciSSA features.
+- Reference EEG architectures use the authors' layer settings. Participant
+  pooling, binary heads, and nested validation adapt them to this project's
+  participant labels; results are not direct replications of paper scores.
 
-```text
-MyDrive/bme-psychosis-eeg/
-  raw/          # immutable NEMAR/OpenNeuro BIDS datasets
-  processed/v6/ # current subject artifacts, including cleaned waveforms
-  results/v6/   # models, predictions, statistics and figures
-  cache/
-```
+## Run models
 
-Install all models with `pip install -r requirements-neural.txt` (or only classical
-dependencies with `requirements.txt`). The
-default downloader reads each pinned NEMAR release manifest over HTTPS,
-continues interrupted files from `.part` artifacts, and validates their size
-and MD5/Git-object checksum before use. It does not require Bun, DataLad,
-git-annex, or the NEMAR CLI. Raw EEG, arrays, models, and outputs are ignored by
-Git.
-
-In a fresh Colab runtime, clone the code only; the large datasets remain in
-Drive and are reused across sessions:
-
-```bash
-git clone https://github.com/RavinduK24/bme-psychosis-eeg.git /content/bme-psychosis-eeg
-cd /content/bme-psychosis-eeg
-pip install -r requirements-neural.txt
-```
-
-If this GitHub repository is private, create a fine-grained GitHub token with
-read-only access to this repository and add it in Colab under **Secrets** as
-`GITHUB_TOKEN`. The notebooks pass it to Git only for the clone process and do
-not write it into the repository URL or Git configuration. Public repositories
-do not need this secret.
-
-An optional CLI backend remains available by changing
-`project.download_backend` to `nemar` in `configs/base.yaml`, but the HTTPS
-backend is recommended for Colab and Google Drive.
-
-## Design rules
-
-- A participant is the independent sample; windows never cross folds.
-- `ds003944` is the development cohort and `ds003947` is evaluated only after
-  model selection and threshold locking.
-- Imputation, scaling, ComBat, and model fitting occur on training folds only.
-- All thresholds and model grids are versioned in `configs/base.yaml`.
-- QC exclusions never use diagnosis or model performance.
-
-## Why the pipeline is structured this way
-
-- Five-second windows retain a reusable temporal representation, but baseline
-  models average them so every participant contributes exactly one independent
-  sample. The proposal-aligned feature set combines relative band power,
-  normalized spectral entropy, and compact time-domain statistics. A separate
-  connectivity family uses debiased squared wPLI in delta, theta, alpha and beta
-  with compact global and regional graph summaries.
-- Preprocessing applies a 60 Hz notch, 1-40 Hz bandpass, 250 Hz resampling,
-  automatic bad-channel interpolation, average reference, and deterministic
-  extended-Infomax ICA with ICLabel on a 1–100 Hz copy. The four-subject smoke test is selected
-  without diagnosis and covers the available acquisition formats.
-- Relative band power is primary because it is less sensitive to recording
-  gain; log absolute power remains a prespecified sensitivity analysis.
-- `paper_raw` and `paper_cissa` add the FEP paper's six entropy, 17
-  statistical, and 15 frequency features per channel. The ciSSA representation
-  calculates them across nine frequency-ordered components; both are separate
-  exploratory representations, never mixed with proposal or connectivity data.
-- Repeated nested CV separates hyperparameter selection from evaluation. The
-  final decision threshold is derived from repeated development-cohort
-  out-of-fold predictions and is stored with the locked model.
-- ComBat uses acquisition batch—not diagnosis—and is fitted after train-only
-  imputation in every fold. It is a sensitivity analysis rather than the main
-  result.
-- `ds003947` is sealed until model selection is complete. A completed external
-  run writes a marker and subsequent calls return the saved metrics instead of
-  evaluating it again.
-- SHAP is calculated only for held-out participants. Spearman correlation
-  measures full rank stability, while top-10/top-20 Jaccard uses the true
-  intersection-over-union definition.
-
-The reusable implementation lives in `src/`; notebooks only explain and
-orchestrate it. Result directories contain predictions, bootstrap draws,
-statistics, SHAP arrays/rankings, plots, locked models, and the configuration
-hash needed to identify the exact run.
-
-For an exploratory development-only run of one classical model, pass
-`--model`, for example `python -m src.train --root outputs baseline
---feature-set proposal --model logistic_regression`. Individual results are
-saved under the versioned `results/<version>/baseline_individual/`; only the complete baseline run
-performs model selection, creates locked models, and authorizes external
-evaluation.
-
-Paper-derived runs require current preprocessing and an individual model:
+Run the full classical comparison:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.train --root outputs manifest
-.\.venv\Scripts\python.exe -m src.train --root outputs preprocess --force
-.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set paper_raw --model logistic_regression
-.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set paper_cissa --model logistic_regression
+.\.venv\Scripts\python.exe -m src.train --root outputs baseline
+```
+
+Run an individual feature/model pair:
+
+```powershell
 .\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set paper_cissa --model paper_svm
-.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set paper_cissa --model paper_ann
 ```
 
-For these representations, imputation, standardization, and class-balanced
-L1-logistic feature selection are fit inside each training fold. Inner CV tunes
-the selector strength. `selected_features.csv` and
-`selected_feature_counts.csv` record every outer-fold selection.
-
-`paper_svm` is a standardized, class-balanced RBF SVM; inner CV selects C and
-gamma. `paper_ann` is a sigmoid multilayer perceptron with deterministic
-training-fold oversampling; inner CV selects hidden-layer size and L2 penalty.
-The publication states that Bayesian optimization was used but does not release
-code, search spaces, chosen parameters, or the ANN topology. These models are
-therefore prespecified leakage-safe adaptations, not exact reproductions.
-
-## Neural models
-
-The GNN uses a fixed nearest-electrode geometry graph, implemented in ordinary
-PyTorch. The GRU consumes chronological window features; the hybrid graph-encodes
-each window before temporal modelling. All predict once per participant.
-Inner folds select hidden size and early-stop epochs; outer folds remain held out.
-Completed outer folds resume from Drive. Neural explanations use integrated
-gradients; the classical workflow retains SHAP. Both report rank and top-feature
-stability. Frozen neural checkpoints and result hashes are stored under the
-versioned neural result directory.
-
-Direct cleaned-waveform models are separate from all derived-feature models.
-Preprocessing v6 saves artifact-cleaned 5-second windows as `x_clean_eeg`.
-EEGNet, a compact 1D CNN, and a temporal convolutional network encode each
-window, mean-pool within participant, and optimize one class-weighted loss per
-participant. Scaling is fitted on training participants only; folds are always
-participant-disjoint. Run them one at a time after preprocessing:
+Run a raw waveform architecture:
 
 ```powershell
-cd "D:\PolyU docs\AP\Year 4 Sem 1\BME34145\BME Project"
 .\.venv\Scripts\python.exe -m src.train --root outputs raw-neural eegnet
-.\.venv\Scripts\python.exe -m src.train --root outputs raw-neural cnn
-.\.venv\Scripts\python.exe -m src.train --root outputs raw-neural tcn
+.\.venv\Scripts\python.exe -m src.train --root outputs raw-neural shallow_convnet
+.\.venv\Scripts\python.exe -m src.train --root outputs raw-neural deep_convnet
+.\.venv\Scripts\python.exe -m src.train --root outputs raw-neural eeg_conformer
 ```
 
 Only after choosing and locking a development-cohort model, append `--external`
@@ -213,56 +197,22 @@ python -m unittest discover -s tests -p test_tabpfn_local.py -v
 Install the additional packages once, then run each model separately after v6
 preprocessing finishes:
 
+## Thirty-second participant-level analyses
+
+Reconstruct 30-second samples from six consecutive preprocessed five-second
+windows and compare random-window splitting with participant-grouped splitting:
+
 ```powershell
-cd "D:\PolyU docs\AP\Year 4 Sem 1\BME34145\BME Project"
-.\.venv\Scripts\python.exe -m pip install -r requirements-additional-baselines.txt
-.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set proposal --model tabpfn
-.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set wavelet_scattering --model wst_rf
+.\.venv\Scripts\python.exe -u -m src.train --root outputs window-diagnostic --model rbf_svm
 ```
 
-TabPFN uses Prior Labs' original `TabPFNClassifier`, pinned to the V2 model
-from the [TabPFN publication](https://www.nature.com/articles/s41586-024-08328-6)
-via `create_default_for_version(ModelVersion.V2)`. Its first run downloads
-weights and may require accepting the Prior Labs license and setting a
-`TABPFN_TOKEN`, as described in the [official repository](https://github.com/PriorLabs/TabPFN).
-It uses one participant row of existing derived features, median imputation
-inside each training fold, and TabPFN's training-class probability balancing.
-The `--feature-set` option can select another existing feature family; sets
-above TabPFN-2's 500-feature limit use training-fold ANOVA to select 500.
+This diagnostic reuses the existing subject artifacts and does not rerun
+preprocessing. It refuses to join across an artifact-rejected window.
 
-The wavelet model derives new features directly from artifact-cleaned waveform
-artifacts, using [Kymatio](https://github.com/kymatio/kymatio)'s `Scattering1D`.
-It follows the [2026 wavelet scattering RF paper](https://arxiv.org/abs/2607.05282):
-16 electrodes (T3/T4/T5/T6 mapped to T7/T8/P7/P8), 128 Hz, two-second
-segments with 50% overlap inside each valid five-second window, Morlet
-scattering with `J=7`, `Q=(8,1)`, order 2, and a 200-tree, depth-20,
-class-balanced RF. It trains on epochs from training participants only and
-averages epoch probabilities for each validation participant. Scattering arrays
-are cached per participant under `outputs/processed/v6/wst_rf/` so extraction
-can resume. No existing derived features are mixed in.
-
-Both models use the same repeated nested participant CV and
-`outputs/results/v6/baseline_individual/<feature-set>/<model>/` layout as the
-other individual classical baselines.
-The wavelet run is an adaptation: the saved v6 waveforms already underwent
-the project's 1–40 Hz, 60 Hz notch, ICA and five-second artifact QC, whereas
-the paper used 0.5–45 Hz, 50 Hz notch and different artifact rejection.
-The paper's reported accuracy is from a different population and split.
-Neither command touches cohort 2 or locks a model for external validation.
-
-## Frozen EEGPT baseline
-
-Additional trainable raw-waveform models (ShallowConvNet, DeepConvNet, and EEG
-Conformer) are documented with paper links, adaptations, and separate commands
-in [Literature-derived neural models](docs/neural_models.md).
-
-EEGPT is another individual baseline. Install its optional dependency and run
-it after the development-cohort feature table has been finalized:
+Shuffle labels between participants and repeat both splitting protocols:
 
 ```powershell
-cd "D:\PolyU docs\AP\Year 4 Sem 1\BME34145\BME Project"
-.\.venv\Scripts\python.exe -m pip install -r requirements-eegpt.txt
-.\.venv\Scripts\python.exe -m src.train --root outputs baseline --feature-set eegpt_frozen --model eegpt
+.\.venv\Scripts\python.exe -u -m src.train --root outputs window-diagnostic --model rbf_svm --permute-labels
 ```
 
 This loads the [original EEGPT encoder weights through Braindecode](https://huggingface.co/braindecode/eegpt-pretrained),
@@ -447,3 +397,46 @@ multichannel EDF with the 50 named study electrodes. The result includes a
 cleaned trace, decision threshold, and research model score. The performance
 page reports aggregate results for the original study run. The browser can
 also display that page directly from `dashboard/index.html`.
+
+Estimate the grouped-CV null distribution with repeated participant-label
+permutations (requires the matching real-label diagnostic for the empirical
+p-value):
+
+```powershell
+.\.venv\Scripts\python.exe -u -m src.train --root outputs window-diagnostic --model gpc --permutation-repeats 100
+```
+
+Run tiny participant-level models over regional 30-second PSD sequences:
+
+```powershell
+.\.venv\Scripts\python.exe -u -m src.train --root outputs tiny-30s gru
+.\.venv\Scripts\python.exe -u -m src.train --root outputs tiny-30s gnn
+.\.venv\Scripts\python.exe -u -m src.train --root outputs tiny-30s gnn_gru
+```
+
+Retest the five shortlisted pipelines head-to-head on identical folds using
+regional 30-second median/IQR features and the tiny sequence GRU:
+
+```powershell
+.\.venv\Scripts\python.exe -u -m src.train --root outputs top5-30s
+```
+
+After the development comparison has completed and locked all five pipelines,
+evaluate those frozen locks once on Cohort 2:
+
+```powershell
+.\.venv\Scripts\python.exe -u -m src.train --root outputs top5-30s --external
+```
+
+After external evaluation, compute SHAP for the four classical models,
+integrated gradients for the tiny GRU, and cross-cohort feature-importance
+stability for all five:
+
+```powershell
+.\.venv\Scripts\python.exe -u -m src.train --root outputs top5-30s --explain
+```
+
+Run `manifest` and `preprocess` before modelling when artifacts are absent or
+stale. Use `--external` only after selecting a development model and completing
+its development run. See [METHODS.md](docs/METHODS.md) for preprocessing,
+metrics, validation, and limitations.

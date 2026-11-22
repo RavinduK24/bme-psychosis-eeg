@@ -14,6 +14,7 @@ from scipy.stats import spearmanr
 from sklearn.base import clone
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
+    accuracy_score,
     balanced_accuracy_score,
     brier_score_loss,
     confusion_matrix,
@@ -85,12 +86,13 @@ def classification_metrics(y_true: Sequence[int], scores: Sequence[float], thres
     tn, fp, fn, tp = matrix.ravel()
     return {
         "roc_auc": float(roc_auc_score(truth, values)),
+        "accuracy": float(accuracy_score(truth, predicted)),
         "balanced_accuracy": float(balanced_accuracy_score(truth, predicted)),
         "sensitivity": float(recall_score(truth, predicted, zero_division=0)),
         "specificity": float(tn / (tn + fp)) if tn + fp else np.nan,
         "precision": float(precision_score(truth, predicted, zero_division=0)),
         "f1": float(f1_score(truth, predicted, zero_division=0)),
-        "brier": float(brier_score_loss(truth, np.clip(values, 0, 1))),
+        "brier": float(brier_score_loss(truth, values)) if np.all((values >= 0) & (values <= 1)) else np.nan,
         "tn": int(tn),
         "fp": int(fp),
         "fn": int(fn),
@@ -176,6 +178,17 @@ def nested_cv_evaluate(
                     **fold_result,
                 }
             )
+            print(
+                f"{name}: completed repeat {repeat + 1}/{validation['outer_repeats']}, "
+                f"fold {fold + 1}/{validation['outer_folds']} | n={len(outer_validation)} | "
+                f"accuracy={fold_result['accuracy']:.3f} | AUC={fold_result['roc_auc']:.3f} | "
+                f"balanced_accuracy={fold_result['balanced_accuracy']:.3f} | "
+                f"sensitivity={fold_result['sensitivity']:.3f} | "
+                f"specificity={fold_result['specificity']:.3f} | "
+                f"precision={fold_result['precision']:.3f} | F1={fold_result['f1']:.3f} | "
+                f"threshold={threshold:.4f}",
+                flush=True,
+            )
             for index, score in zip(outer_validation, validation_scores):
                 prediction_rows.append(
                     {
@@ -210,7 +223,7 @@ def nested_cv_evaluate(
         threshold = select_threshold(group["label"], group["score"])
         metrics = classification_metrics(group["label"], group["score"], threshold)
         heldout_decisions = classification_metrics(group["label"], group["vote"], 0.5)
-        for key in ("balanced_accuracy", "sensitivity", "specificity", "precision", "f1", "tn", "fp", "fn", "tp"):
+        for key in ("accuracy", "balanced_accuracy", "sensitivity", "specificity", "precision", "f1", "tn", "fp", "fn", "tp"):
             metrics[key] = heldout_decisions[key]
         summaries.append({"model": name, **metrics, "decision_source": "outer_fold_threshold_votes"})
     return NestedCVResult(predictions, pd.DataFrame(fold_rows), pd.DataFrame(summaries), fitted_folds)
@@ -349,7 +362,11 @@ def bootstrap_oof_predictions(predictions, n_resamples=2000, seed=2026):
         # Some estimators expose unbounded decision margins rather than
         # probabilities.  Keep those margins for AUROC, but constrain the
         # Brier input exactly as classification_metrics does above.
-        metrics['brier'] = float(brier_score_loss(y[sample], np.clip(scores[sample], 0, 1)))
+        sampled_scores = scores[sample]
+        metrics['brier'] = (
+            float(brier_score_loss(y[sample], sampled_scores))
+            if np.all((sampled_scores >= 0) & (sampled_scores <= 1)) else np.nan
+        )
         rows.append({'bootstrap_draw': draw, **metrics})
     return pd.DataFrame(rows)
 

@@ -205,7 +205,7 @@ def run_additional_baseline(config: Mapping[str, Any], paths: ProjectPaths, mode
     else:
         X, counts = _wst_data(config, paths, development)
         estimator = SubjectEpochRandomForest(random_state=int(config["project"]["seed"]))
-        details = {"wst_settings": WST_SETTINGS, "counts": counts, "preprocessing_difference": "Existing 1–40 Hz, 60 Hz notch, ICA-cleaned five-second windows are retained; paper used 0.5–45 Hz, 50 Hz notch and its own artifact rejection."}
+        details = {"wst_settings": WST_SETTINGS, "counts": counts, "preprocessing_difference": "Project 0.5–45 Hz, 60 Hz notch, ICA-cleaned five-second windows are retained; paper used a 50 Hz notch and its own artifact rejection."}
     metadata = development[[name for name in ("participant_id", "cohort", "acquisition", "age", "sex", "medication_cpz") if name in development]]
     run_config = copy.deepcopy(config)
     run_config["validation"]["n_jobs"] = 1  # avoid concurrent copies of large model/epoch matrices

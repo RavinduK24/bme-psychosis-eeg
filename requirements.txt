@@ -3,6 +3,7 @@ matplotlib>=3.8,<4
 mne>=1.13,<2
 mne-icalabel[onnx]>=0.9,<1
 mne-bids>=0.15,<1
+pyprep==0.10.0
 neuroCombat>=0.2.12,<1
 neuroHarmonize>=2.4,<3
 nibabel>=5.2,<6

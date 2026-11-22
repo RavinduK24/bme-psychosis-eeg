@@ -25,7 +25,7 @@ from .evaluation import (classification_metrics, composite_strata, feature_stabi
 from .explain import bootstrap_stability, foldwise_stability
 from .graph import electrode_graph
 
-ARCHITECTURES = ("gru", "gnn", "gnn_gru")
+ARCHITECTURES = ("gru", "gnn", "gnn_gru", "deepset")
 
 
 def _json(path, data):
@@ -105,10 +105,15 @@ class EEGNetwork(nn.Module):
         self.architecture = architecture
         self.register_buffer("adjacency", torch.as_tensor(adjacency, dtype=torch.float32))
         self.dropout = nn.Dropout(dropout)
-        if architecture != "gru":
+        if architecture == "deepset":
+            self.set_encoder = nn.Sequential(
+                nn.Linear(channels * features, hidden), nn.ReLU(), nn.Dropout(dropout),
+                nn.Linear(hidden, hidden), nn.ReLU(),
+            )
+        elif architecture != "gru":
             self.gcn1 = nn.Linear(features, hidden)
             self.gcn2 = nn.Linear(hidden, hidden)
-        if architecture != "gnn":
+        if architecture not in ("gnn", "deepset"):
             self.gru = nn.GRU(channels * features if architecture == "gru" else hidden, hidden, batch_first=True)
         self.head = nn.Linear(hidden, 1)
 
@@ -118,7 +123,11 @@ class EEGNetwork(nn.Module):
         return torch.relu(self.gcn2(torch.matmul(self.adjacency, x))).mean(dim=-2)
 
     def forward(self, x, lengths):
-        if self.architecture == "gnn":
+        if self.architecture == "deepset":
+            mask = torch.arange(x.shape[1], device=x.device)[None, :] < lengths.to(x.device)[:, None]
+            encoded_windows = self.set_encoder(x.flatten(2))
+            encoded = (encoded_windows * mask[:, :, None]).sum(dim=1) / lengths.to(x.device)[:, None]
+        elif self.architecture == "gnn":
             mask = torch.arange(x.shape[1], device=x.device)[None, :] < lengths.to(x.device)[:, None]
             x = (x * mask[:, :, None, None]).sum(dim=1) / lengths.to(x.device)[:, None, None]
             encoded = self.graph_encode(x)
@@ -343,11 +352,13 @@ def run_neural(config, paths, architecture, explain=True):
         print(
             f"{architecture}: completed repeat {repeat + 1}/{validation['outer_repeats']}, "
             f"fold {fold + 1}/{validation['outer_folds']} | "
-            f"n={len(valid)} | AUC={fold_result['roc_auc']:.3f} | "
+            f"n={len(valid)} | accuracy={fold_result['accuracy']:.3f} | "
+            f"AUC={fold_result['roc_auc']:.3f} | "
             f"balanced_accuracy={fold_result['balanced_accuracy']:.3f} | "
             f"sensitivity={fold_result['sensitivity']:.3f} | "
             f"specificity={fold_result['specificity']:.3f} | "
-            f"F1={fold_result['f1']:.3f} | threshold={threshold:.4f}",
+            f"precision={fold_result['precision']:.3f} | F1={fold_result['f1']:.3f} | "
+            f"threshold={threshold:.4f}",
             flush=True,
         )
         predictions.extend({"model": architecture, "participant_id": meta.iloc[i].participant_id, "label": int(y[i]), "score": float(score), "fold_threshold": threshold, "repeat": repeat, "fold": fold} for i, score in zip(valid, scores))
@@ -366,7 +377,7 @@ def run_neural(config, paths, architecture, explain=True):
     votes = predictions.assign(vote=predictions.score >= predictions.fold_threshold).groupby("participant_id").vote.mean().loc[meta.participant_id].to_numpy()
     summary = classification_metrics(y, aggregate.score, threshold)
     vote_metrics = classification_metrics(y, votes, .5)
-    for key in ("balanced_accuracy", "sensitivity", "specificity", "precision", "f1", "tn", "fp", "fn", "tp"):
+    for key in ("accuracy", "balanced_accuracy", "sensitivity", "specificity", "precision", "f1", "tn", "fp", "fn", "tp"):
         summary[key] = vote_metrics[key]
     summary.update(model=architecture, threshold_source="development_OOF_for_external; internal_decisions_use_fold_votes")
     pd.DataFrame([summary]).to_csv(directory / "summary.csv", index=False)
@@ -435,3 +446,27 @@ def evaluate_neural_external(config, paths, architecture):
         stability.quantile([.025, .975]).T.to_csv(output / "stability_intervals.csv")
     _json(output / "complete.json", {"config_hash": config_hash(config), "status": "complete"})
     return pd.DataFrame([metrics])
+
+
+def evaluate_neural_training(config, paths, architecture):
+    """Score the final full-development refit on its own training participants."""
+    directory = _directory(paths, config, architecture)
+    if not (directory / "development_complete.json").exists() or not (directory / "locked.pt").exists():
+        raise RuntimeError("Complete development CV and lock the model first")
+    lock, model, scaler = _load_lock(directory / "locked.pt", config)
+    sequences, meta, schema = load_sequences(config, paths, "development")
+    if schema != lock["schema"] or meta.participant_id.tolist() != lock["train_ids"]:
+        raise ValueError("Training inputs differ from the participants used for the locked model")
+    scores = predict(model, scaler.transform(sequences), config["neural"])
+    predictions = meta[["participant_id", "label"]].copy()
+    predictions["score"] = scores
+    predictions["prediction"] = (scores >= lock["threshold"]).astype(int)
+    predictions.to_parquet(directory / "training_predictions.parquet", index=False)
+    metrics = {
+        "model": architecture,
+        "evaluation": "in_sample_training_diagnostic",
+        **classification_metrics(meta.label.to_numpy(), scores, lock["threshold"]),
+    }
+    result = pd.DataFrame([metrics])
+    result.to_csv(directory / "training_metrics.csv", index=False)
+    return result

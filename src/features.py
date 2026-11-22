@@ -8,8 +8,9 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from scipy.linalg import dft
 from scipy.integrate import trapezoid
-from scipy.signal import get_window, welch
+from scipy.signal import fftconvolve, get_window, welch
 from scipy.stats import kurtosis, skew
 
 
@@ -243,32 +244,45 @@ def cissa_components(
     n_components: int = PAPER_CISSA_COMPONENTS,
     embedding_length: int | None = None,
 ) -> np.ndarray:
-    """Circulant-SSA-inspired, frequency-ordered component reconstruction.
+    """CiSSA reconstruction following the method authors' MATLAB implementation.
 
-    ciSSA diagonalizes a circulant lag-covariance operator with Fourier vectors.
-    We implement that Fourier reconstruction directly: bins are grouped using the
-    ciSSA embedding-frequency grid, then inverse transformed. Groups partition
-    all real-FFT bins, so components reconstruct every input signal exactly up to
-    floating-point error.
+    Uses no series extension (their H=2 option), the trajectory matrix,
+    circulant lag-covariance eigenvectors, anti-diagonal averaging, and grouping
+    of conjugate frequency pairs. The FFT-bin mask shortcut is not CiSSA.
     """
     values = np.asarray(windows, dtype=np.float64)
     if values.ndim != 3:
         raise ValueError("windows must have shape (windows, channels, samples)")
     samples = values.shape[-1]
     length = int(embedding_length or min(samples // 2, 250))
-    if n_components < 2 or length < n_components:
+    if n_components < 2 or length < n_components or length >= samples / 2:
         raise ValueError("Embedding length must support at least two ciSSA components")
-    spectra = np.fft.rfft(values, axis=-1)
-    bins = np.arange(spectra.shape[-1])
-    # Map each Fourier bin to its ciSSA embedding-grid eigenfrequency, then
-    # group those eigenfrequencies into ordered bands.
-    grid_index = np.minimum(length - 1, np.floor(bins * length / samples).astype(int))
-    group_index = np.minimum(n_components - 1, np.floor(grid_index * n_components / length).astype(int))
-    result = np.empty((*values.shape[:-1], n_components, samples), dtype=np.float64)
-    for component in range(n_components):
-        selected = np.zeros_like(spectra)
-        selected[..., group_index == component] = spectra[..., group_index == component]
-        result[..., component, :] = np.fft.irfft(selected, n=samples, axis=-1)
+    # Author code accepts a vector; flatten independent channel/window signals
+    # and apply the same reference transform to each one.
+    leading = values.shape[:-1]
+    flattened = values.reshape(-1, samples)
+    result = np.zeros((len(flattened), n_components, samples), dtype=np.float64)
+    n_columns = samples - length + 1
+    fourier = dft(length) / np.sqrt(length)
+    representatives = np.arange(0, length // 2 + 1)
+    groups = np.array_split(representatives, n_components)
+
+    # Diagonal averaging of rank-one matrices is a linear convolution. This is
+    # the reconstruction step in the authors' diagaver.m without materializing
+    # each full L x N matrix.
+    diagonal_lengths = np.convolve(np.ones(length), np.ones(n_columns))
+    for signal_index, signal in enumerate(flattened):
+        trajectory = np.lib.stride_tricks.sliding_window_view(signal, length)
+        projected = np.fft.ifft(trajectory, axis=-1).T * np.sqrt(length)
+        for component, group in enumerate(groups):
+            reconstructed = np.zeros(samples, dtype=np.complex128)
+            for frequency_index in group:
+                reconstructed += fftconvolve(fourier[:, frequency_index], projected[frequency_index], mode="full")[:samples]
+                partner = (-int(frequency_index)) % length
+                if partner != frequency_index and partner not in group:
+                    reconstructed += fftconvolve(fourier[:, partner], projected[partner], mode="full")[:samples]
+            result[signal_index, component] = (reconstructed / diagonal_lengths).real
+    result = result.reshape(*leading, n_components, samples)
     reconstructed = result.sum(axis=-2)
     if not np.allclose(reconstructed, values, rtol=1e-6, atol=1e-10):
         raise RuntimeError("ciSSA components do not reconstruct the input windows")

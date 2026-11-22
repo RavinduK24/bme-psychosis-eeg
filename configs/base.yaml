@@ -1,7 +1,7 @@
 project:
   name: bme-psychosis-eeg
   seed: 2026
-  feature_version: v6
+  feature_version: v7_reference
   drive_root: /content/drive/MyDrive/bme-psychosis-eeg
   download_backend: http
   raw_root: outputs/cache/materialized_raw
@@ -37,8 +37,9 @@ datasets:
 preprocessing:
   montage: colin27_1005
   notch_frequency: 60.0
-  l_freq: 1.0
-  h_freq: 40.0
+  l_freq: 0.5
+  h_freq: 45.0
+  ica_l_freq: 1.0
   ica_h_freq: 100.0
   target_sfreq: 250.0
   edge_crop_seconds: 2.0
@@ -46,10 +47,14 @@ preprocessing:
   flat_range_uv: 1.0
   bad_log_power_z: 5.0
   low_correlation_threshold: 0.4
+  channel_correlation_method: pyprep_windowed
+  channel_correlation_seconds: 1.0
+  channel_correlation_bad_fraction: 0.01
   max_bad_channel_fraction: 0.2
   ica_variance_fraction: 0.99
   ica_max_components: 30
   ica_fit_max_seconds: 120.0
+  ica_fit_decim: 1
   ica_max_excluded_components: 3
   iclabel_probability_threshold: 0.8
   iclabel_exclude_labels:
@@ -128,7 +133,7 @@ neural:
 # Direct artifact-cleaned EEG models. Every loss term and prediction is at
 # participant level: window embeddings are pooled before classification.
 raw_neural:
-  run_name: raw_v1
+  run_name: reference_v1
   widths: [8, 16]
   learning_rate: 0.001
   weight_decay: 0.01
@@ -136,6 +141,19 @@ raw_neural:
   batch_size: 2
   max_epochs: 30
   patience: 5
-  max_windows: 30
-  downsample_factor: 2
+  max_windows: null
+  downsample_factor: 1
+  device: auto
+
+# Tiny participant-level models over regional 30-second PSD sequences.
+tiny_30s:
+  run_name: regional_psd_v1
+  hidden_sizes: [4, 8]
+  learning_rate: 0.001
+  weight_decay: 0.1
+  dropout: 0.5
+  batch_size: 8
+  max_epochs: 50
+  patience: 8
+  attribution_steps: 8
   device: auto

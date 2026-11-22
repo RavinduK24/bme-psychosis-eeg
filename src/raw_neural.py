@@ -65,7 +65,7 @@ def load_raw_sequences(config, paths, role):
             path = Path(row.artifact_path)
         with np.load(path, allow_pickle=False) as data:
             if "x_clean_eeg" not in data.files:
-                raise ValueError("Artifacts do not contain cleaned EEG; rerun v6 preprocessing")
+                raise ValueError("Artifacts do not contain cleaned EEG; rerun preprocessing")
             if not bool(data["qc_pass"].item()):
                 raise ValueError(f"QC table/artifact mismatch: {row.participant_id}")
             x = data["x_clean_eeg"].astype(np.float32, copy=False)
@@ -142,27 +142,29 @@ class RawEEGNetwork(nn.Module):
                 architecture, channels, samples, width, dropout
             )
         elif architecture == "eegnet":
-            temporal_kernel = min(63, samples if samples % 2 else samples - 1)
-            temporal_kernel = max(3, temporal_kernel)
+            # EEGNet's reference defaults assume 128 Hz. Preserve the same
+            # temporal receptive fields at this project's 250 Hz sampling.
+            temporal_kernel = 128
             depth = 2
             features = width * depth
             self.encoder = nn.Sequential(
-                nn.Conv2d(1, width, (1, temporal_kernel), padding=(0, temporal_kernel // 2), bias=False),
-                nn.BatchNorm2d(width),
+                nn.Conv2d(1, width, (1, temporal_kernel), padding="same", bias=False),
+                nn.BatchNorm2d(width, eps=1e-3, momentum=0.01),
                 nn.Conv2d(width, features, (channels, 1), groups=width, bias=False),
-                nn.BatchNorm2d(features),
-                nn.ELU(),
-                nn.AvgPool2d((1, 4)),
-                nn.Dropout(dropout),
-                nn.Conv2d(features, features, (1, 15), padding=(0, 7), groups=features, bias=False),
-                nn.Conv2d(features, features, 1, bias=False),
-                nn.BatchNorm2d(features),
+                nn.BatchNorm2d(features, eps=1e-3, momentum=0.01),
                 nn.ELU(),
                 nn.AvgPool2d((1, 8)),
                 nn.Dropout(dropout),
-                nn.AdaptiveAvgPool2d((1, 1)),
+                nn.Conv2d(features, features, (1, 32), padding="same", groups=features, bias=False),
+                nn.Conv2d(features, features, 1, bias=False),
+                nn.BatchNorm2d(features, eps=1e-3, momentum=0.01),
+                nn.ELU(),
+                nn.AvgPool2d((1, 16)),
+                nn.Dropout(dropout),
                 nn.Flatten(),
             )
+            temporal = (samples // 8) // 16
+            features = features * temporal
         elif architecture == "cnn":
             features = width * 4
             self.encoder = nn.Sequential(
@@ -189,7 +191,11 @@ class RawEEGNetwork(nn.Module):
                 nn.AdaptiveAvgPool1d(1),
                 nn.Flatten(),
             )
-        self.head = nn.Sequential(nn.Dropout(dropout), nn.Linear(features, 1))
+        self.head = (
+            nn.Linear(features, 1)
+            if architecture == "eegnet" or architecture in LITERATURE_ARCHITECTURES
+            else nn.Sequential(nn.Dropout(dropout), nn.Linear(features, 1))
+        )
 
     def forward(self, x, lengths):
         batch, windows = x.shape[:2]
@@ -232,7 +238,10 @@ def predict(model, sequences, settings):
 def fit_network(architecture, sequences, y, settings, width, seed, validation=None, epochs=None):
     seed_everything(seed)
     device = _device(settings)
-    model = RawEEGNetwork(architecture, sequences[0].shape[1], sequences[0].shape[2], width, settings["dropout"]).to(device)
+    if architecture == "eegnet":
+        width = 8
+    model_dropout = 0.5 if architecture == "eegnet" else settings["dropout"]
+    model = RawEEGNetwork(architecture, sequences[0].shape[1], sequences[0].shape[2], width, model_dropout).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=settings["learning_rate"], weight_decay=settings["weight_decay"])
     y = np.asarray(y, dtype=int)
     if set(y) != {0, 1}:
@@ -256,6 +265,7 @@ def fit_network(architecture, sequences, y, settings, width, seed, validation=No
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
+            _constrain_reference_model(model)
             total += loss.item() * len(indices)
         row = {"epoch": epoch, "train_loss": total / len(y)}
         if validation is not None:
@@ -275,16 +285,47 @@ def fit_network(architecture, sequences, y, settings, width, seed, validation=No
     return model, best_epoch, history
 
 
+def _constrain_reference_model(model):
+    """Apply the reference max-norm constraints after each optimizer step."""
+    if model.architecture not in {"eegnet", "shallow_convnet", "deep_convnet"}:
+        return
+    convolutions = [module for module in model.encoder.modules() if isinstance(module, nn.Conv2d)]
+    with torch.no_grad():
+        if model.architecture == "eegnet":
+            spatial = convolutions[1]
+            weights = spatial.weight
+            norms = weights.flatten(1).norm(p=2, dim=1, keepdim=True).clamp_min(1e-12)
+            spatial.weight.copy_((weights.flatten(1) * (1.0 / norms).clamp(max=1.0)).view_as(weights))
+            head = model.head
+            norms = head.weight.norm(p=2, dim=1, keepdim=True).clamp_min(1e-12)
+            head.weight.mul_((0.25 / norms).clamp(max=1.0))
+        else:
+            if model.architecture == "deep_convnet":
+                for module in convolutions:
+                    weights = module.weight
+                    norms = weights.flatten(1).norm(p=2, dim=1, keepdim=True).clamp_min(1e-12)
+                    module.weight.copy_((weights.flatten(1) * (2.0 / norms).clamp(max=1.0)).view_as(weights))
+            head = model.head
+            norms = head.weight.norm(p=2, dim=1, keepdim=True).clamp_min(1e-12)
+            head.weight.mul_((0.5 / norms).clamp(max=1.0))
+
+
 def tune(architecture, sequences, y, meta, config, seed):
     settings = config["raw_neural"]
     folds = int(config["validation"]["inner_folds"])
+    widths = {
+        "eegnet": [8],
+        "shallow_convnet": [40],
+        "deep_convnet": [25],
+        "eeg_conformer": [40],
+    }.get(architecture, settings["widths"])
     splits = list(
         StratifiedKFold(folds, shuffle=True, random_state=seed).split(
             y, composite_strata(y, meta.acquisition, folds)
         )
     )
     candidates, traces = [], []
-    for width in settings["widths"]:
+    for width in widths:
         oof, epoch_counts = np.full(len(y), np.nan), []
         for fold, (train, valid) in enumerate(splits):
             scaler = RawChannelScaler().fit([sequences[index] for index in train])
@@ -335,7 +376,8 @@ def _load_lock(path, config):
         raise ValueError("Locked model configuration differs")
     settings, schema = config["raw_neural"], lock["schema"]
     model = RawEEGNetwork(
-        lock["architecture"], len(schema["channels"]), schema["samples_per_window"], lock["width"], settings["dropout"]
+        lock["architecture"], len(schema["channels"]), schema["samples_per_window"], lock["width"],
+        0.5 if lock["architecture"] == "eegnet" else settings["dropout"]
     )
     model.load_state_dict(lock["state_dict"])
     model.to(_device(settings))
@@ -408,11 +450,13 @@ def run_raw_neural(config, paths, architecture):
         print(
             f"raw-{architecture}: completed repeat {repeat + 1}/{validation['outer_repeats']}, "
             f"fold {fold + 1}/{validation['outer_folds']} | "
-            f"n={len(valid)} | AUC={fold_result['roc_auc']:.3f} | "
+            f"n={len(valid)} | accuracy={fold_result['accuracy']:.3f} | "
+            f"AUC={fold_result['roc_auc']:.3f} | "
             f"balanced_accuracy={fold_result['balanced_accuracy']:.3f} | "
             f"sensitivity={fold_result['sensitivity']:.3f} | "
             f"specificity={fold_result['specificity']:.3f} | "
-            f"F1={fold_result['f1']:.3f} | threshold={threshold:.4f}",
+            f"precision={fold_result['precision']:.3f} | F1={fold_result['f1']:.3f} | "
+            f"threshold={threshold:.4f}",
             flush=True,
         )
         predictions.extend(
@@ -432,7 +476,7 @@ def run_raw_neural(config, paths, architecture):
     votes = predictions.assign(vote=predictions.score >= predictions.fold_threshold).groupby("participant_id").vote.mean().loc[meta.participant_id].to_numpy()
     summary = classification_metrics(y, aggregate.score, threshold)
     vote_metrics = classification_metrics(y, votes, 0.5)
-    for key in ("balanced_accuracy", "sensitivity", "specificity", "precision", "f1", "tn", "fp", "fn", "tp"):
+    for key in ("accuracy", "balanced_accuracy", "sensitivity", "specificity", "precision", "f1", "tn", "fp", "fn", "tp"):
         summary[key] = vote_metrics[key]
     summary.update(model=f"raw_{architecture}", input="artifact_cleaned_eeg", unit_of_analysis="participant")
     pd.DataFrame([summary]).to_csv(directory / "summary.csv", index=False)

@@ -67,11 +67,30 @@ def detect_bad_channels(data: np.ndarray, sfreq: float, settings: Mapping[str, A
         [np.nanmedian(row) if np.isfinite(row).any() else np.nan for row in absolute_correlation]
     )
     low_correlation = median_correlation < float(settings["low_correlation_threshold"])
+    method = settings.get("channel_correlation_method", "legacy_median")
+    dropout = np.zeros(values.shape[0], dtype=bool)
+    if method == "pyprep_windowed":
+        import mne
+        from pyprep import NoisyChannels
+
+        names = [f"QC{index:03d}" for index in range(len(values))]
+        qc_raw = mne.io.RawArray(values.copy(), mne.create_info(names, sfreq, "eeg"), verbose="ERROR")
+        detector = NoisyChannels(qc_raw, do_detrend=True, random_state=2026)
+        detector.find_bad_by_correlation(
+            correlation_secs=float(settings.get("channel_correlation_seconds", 1.0)),
+            correlation_threshold=float(settings["low_correlation_threshold"]),
+            frac_bad=float(settings.get("channel_correlation_bad_fraction", 0.01)),
+        )
+        low_correlation = np.isin(names, detector.bad_by_correlation)
+        dropout = np.isin(names, detector.bad_by_dropout)
+    elif method != "legacy_median":
+        raise ValueError(f"Unknown channel_correlation_method: {method}")
     return {
         "flat": flat,
         "power_outlier": power_outlier,
         "low_correlation": low_correlation,
-        "combined": flat | power_outlier | low_correlation,
+        "combined": flat | power_outlier | low_correlation | dropout,
+        "dropout": dropout,
         "log_power": log_power,
         "median_correlation": median_correlation,
     }
@@ -218,10 +237,15 @@ def preprocess_subject(
         if notch_frequency < raw.info["sfreq"] / 2.0:
             raw.notch_filter([notch_frequency], picks="eeg", phase="zero")
         raw.resample(float(settings["target_sfreq"]))
-        # Fit and label ICA on 1–100 Hz as recommended by ICLabel. The final
-        # model input remains 1–40 Hz; both copies share channels and reference.
+        # Fit and label ICA on 1–100 Hz as recommended by ICLabel. Both copies
+        # share channels and reference; model input uses the configured band.
         ica_raw = raw.copy()
-        ica_raw.filter(float(settings["l_freq"]), float(settings["ica_h_freq"]), picks="eeg", phase="zero")
+        ica_raw.filter(
+            float(settings.get("ica_l_freq", 1.0)),
+            float(settings["ica_h_freq"]),
+            picks="eeg",
+            phase="zero",
+        )
         raw.filter(float(settings["l_freq"]), float(settings["h_freq"]), picks="eeg", phase="zero")
 
         eeg_data = raw.get_data(picks=list(common_channels))
@@ -231,6 +255,8 @@ def preprocess_subject(
             reason = f"too_many_bad_channels:{len(bad_channels)}"
             payload = _failure_payload(common_channels, bands, cfg_hash, reason)
             payload["bad_channels"] = np.asarray(bad_channels)
+            for criterion in ("flat", "power_outlier", "low_correlation", "dropout"):
+                payload[f"channel_qc_{criterion}"] = bad_report[criterion]
             _save_artifact(destination, payload)
             return {"status": "failed", "qc_pass": False, "exclusion_reason": reason, "artifact_path": str(destination)}
         raw.info["bads"] = bad_channels
@@ -260,7 +286,10 @@ def preprocess_subject(
         fit_seconds = float(settings["ica_fit_max_seconds"])
         if fit_raw.times[-1] > fit_seconds:
             fit_raw.crop(tmin=0.0, tmax=fit_seconds, include_tmax=False)
-        ica.fit(fit_raw, picks=list(common_channels), decim=2, verbose="ERROR")
+        # MNE ICA decimation does not apply an anti-alias filter. The optional
+        # corrected configuration keeps the 1–100 Hz fit data at 250 Hz.
+        ica.fit(fit_raw, picks=list(common_channels),
+                decim=int(settings.get("ica_fit_decim", 2)), verbose="ERROR")
         component_labels = label_components(ica_raw, ica, method="iclabel")
         ica_labels = [str(label) for label in component_labels["labels"]]
         ica_probabilities = np.asarray(component_labels["y_pred_proba"], dtype=float)
@@ -327,15 +356,22 @@ def preprocess_subject(
             )
             if connectivity_bands != band_names:
                 raise ValueError("Connectivity and power band order differs")
+            # The ciSSA FEP study used the first three continuous recording
+            # minutes. Keep that signal intact for the paper-derived family;
+            # the main proposal models still use independently QC'd windows.
+            paper_raw = raw.copy()
+            paper_seconds = min(180.0, float(paper_raw.times[-1]))
+            paper_raw.crop(tmin=0.0, tmax=paper_seconds, include_tmax=False)
+            paper_input = paper_raw.get_data(picks=list(common_channels))[None, ...]
             x_paper_raw, paper_feature_names = extract_paper_features(
-                valid,
+                paper_input,
                 raw.info["sfreq"],
                 settings["bands"],
                 segment_seconds=float(settings["welch_segment_seconds"]),
                 overlap_fraction=float(settings["welch_overlap_fraction"]),
             )
             x_paper_cissa, paper_cissa_names = extract_paper_cissa_features(
-                valid,
+                paper_input,
                 raw.info["sfreq"],
                 settings["bands"],
                 n_components=int(settings["paper_cissa_components"]),
@@ -361,6 +397,8 @@ def preprocess_subject(
             x_paper_cissa = np.empty((0, len(common_channels), int(settings["paper_cissa_components"]), len(paper_feature_names)), dtype=np.float32)
         payload = {
             "x_clean_eeg": x_clean_eeg,
+            **{f"channel_qc_{criterion}": bad_report[criterion]
+               for criterion in ("flat", "power_outlier", "low_correlation", "dropout")},
             "x_log_absolute": x_log_absolute,
             "x_relative": x_relative,
             "x_entropy": x_entropy,
@@ -411,14 +449,18 @@ def preprocess_manifest(
     *,
     limit: int | None = None,
     force: bool = False,
+    role: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Process a cohort incrementally; failures do not stop later subjects."""
     updated = manifest.copy()
     reports: list[dict[str, Any]] = []
+    eligible = updated if role is None else updated.loc[updated["role"] == role]
+    if eligible.empty:
+        raise ValueError(f"No manifest participants found for role: {role}")
     selected_indices = (
-        representative_smoke_indices(updated, limit)
+        representative_smoke_indices(eligible, limit)
         if limit is not None
-        else list(updated.index)
+        else list(eligible.index)
     )
     root = Path(artifact_root)
     for index in selected_indices:
