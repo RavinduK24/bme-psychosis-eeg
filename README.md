@@ -176,6 +176,40 @@ performance claim.
 
 ## TabPFN and wavelet scattering RF baselines
 
+For the local Mac workspace, use the checked TabPFN entry point:
+
+```bash
+python -m pip install -r requirements-tabpfn.txt
+python -m src.tabpfn_local --config configs/local.yaml --check
+/usr/bin/caffeinate -i python -u -m src.tabpfn_local --config configs/local.yaml 2>&1 | tee ../training-tabpfn.log
+```
+
+The local entry point pins package 6.4.1 and the published V2 checkpoint,
+with eight ensemble members, balanced class probabilities, CPU inference,
+and serial CV. It uses the existing proposal EEG features and verifies that
+held-out participant assignments match the saved baseline. Median imputation
+(including preservation of empty columns) and any 500-feature selection occur
+inside training folds. The first fit downloads weights into the project's
+`outputs/cache/tabpfn/` unless a cache location was explicitly set by the user.
+No EEG data are submitted to a hosted prediction API. Package telemetry is
+disabled by default, respecting an explicit user environment override.
+
+`--check` constructs and clones the estimator and validates the input table;
+it neither downloads weights nor fits a model. First-fit checkpoint access is
+therefore checked when the user starts the run. Results are saved separately
+under `outputs/results/v6/baseline_individual/proposal/tabpfn/` relative to
+the local workspace folder. Participant splits and input provenance are saved;
+changed inputs/settings cannot silently reuse completed results. Concurrent
+local launches are blocked. No external cohort is evaluated or final model
+locked. Interrupted training restarts from the beginning, retaining downloaded
+weights. This remains exploratory and is not guaranteed to improve AUC.
+
+Setup and leakage checks, without fitting TabPFN:
+
+```bash
+python -m unittest discover -s tests -p test_tabpfn_local.py -v
+```
+
 Install the additional packages once, then run each model separately after v6
 preprocessing finishes:
 
@@ -244,3 +278,172 @@ regularization is chosen in the inner participant CV. Frozen embeddings are
 cached per participant under `outputs/processed/v6/eegpt_frozen/`, and
 development results use `outputs/results/v6/baseline_individual/eegpt_frozen/eegpt/`.
 No encoder weights are updated, and cohort 2 is not read.
+
+## Exploratory Riemannian covariance baseline (local Mac)
+
+From the repository root, with the project environment activated:
+
+```bash
+python -m pip install -r requirements-riemann.txt
+python -m src.riemann_baseline --config configs/local.yaml --check-inputs
+/usr/bin/caffeinate -i python -u -m src.riemann_baseline --config configs/local.yaml 2>&1 | tee ../training-riemann.log
+```
+
+This reuses every accepted development participant's saved `x_clean_eeg`
+windows, without downloading or rerunning preprocessing. It estimates a
+Ledoit-Wolf covariance matrix for each window and takes their arithmetic mean
+per participant. Shrinkage makes the matrix positive definite despite average
+reference and channel interpolation. No frequency bands are added or changed.
+
+The classifier pipeline fits an affine-invariant Riemannian tangent-space
+reference, feature standardization, and class-balanced logistic regression
+inside each training fold. Test-time reference updating is disabled.
+Logistic regression C is selected from `[0.001, 0.01, 0.1, 1, 10]` by the existing
+inner CV. The existing outer participant folds, repeats, threshold voting,
+and subject-level bootstrap summaries are reused. If saved classical baseline
+predictions exist, their held-out participant assignments must match exactly.
+
+Results are separate, under
+`outputs/results/v6/baseline_individual/riemann_covariance/riemann_lr/` relative
+to the local workspace folder. They include covariance summaries, held-out split
+assignments, predictions, fold metrics, summary metrics, and bootstrap intervals.
+A completed run is reused only if its configuration and source file metadata
+match. Concurrent launches are blocked. An interrupted run must restart.
+No external artifact is loaded, and no final classifier is locked or externally
+evaluated. Treat this as another exploratory comparison, not an independent
+confirmation of performance after trying multiple methods.
+
+Synthetic validation (no participant training):
+
+```bash
+python -m unittest discover -s tests -p test_riemann_baseline.py -v
+```
+
+### Fixed filter-bank extension
+
+An additional exploratory variant separates delta (1–4 Hz), theta (4–8 Hz),
+alpha (8–13 Hz), and beta (13–30 Hz) activity before estimating covariance.
+The fixed bands are not selected using diagnosis or observed AUC. Each saved
+five-second window is filtered independently with a fourth-order Butterworth
+SOS forward-backward filter, using two seconds of reflected padding at either
+end. Padding and 0.5 seconds at each original edge are discarded to reduce
+edge effects; residual boundary effects remain possible with short epochs.
+All accepted windows contribute equally, with no new participant exclusions.
+
+Separate tangent references are fitted for the four bands inside each training
+fold; their features are concatenated before scaling and logistic regression.
+The regularization grid and evaluation splits are identical to the broadband
+variant. Original cleaning settings and saved artifacts are unchanged.
+
+```bash
+/usr/bin/caffeinate -i python -u -m src.riemann_baseline --config configs/local.yaml --filter-bank 2>&1 | tee ../training-filter-bank-riemann.log
+```
+
+Results use `outputs/results/v6/baseline_individual/filter_bank_riemann/filter_bank_riemann_lr/`
+relative to the local workspace folder. Neither model is guaranteed to reach
+a target AUC. Comparing more variants on the same development participants
+increases selection optimism; keep the external cohort reserved for final testing.
+
+## Final exploratory fixed ensemble
+
+The Gaussian process and original broadband Riemannian model can be combined
+without refitting, using their saved participant-level out-of-fold predictions:
+
+```bash
+python -m src.ensemble_local --config configs/local.yaml --check
+python -u -m src.ensemble_local --config configs/local.yaml 2>&1 | tee ../ensemble-final.log
+```
+
+For every participant and held-out fold, this takes a fixed 50/50 average of
+the two probability scores. It checks matching labels, configuration hashes,
+complete participant/repeat/fold coverage, and valid probabilities. It does not
+choose weights based on the resulting AUC. Thresholds are the same fixed
+average of the two thresholds already derived from each model's training-only
+inner folds. Classification metrics use majority votes across repeats; AUC
+uses mean held-out probability scores across repeats. No new threshold is
+tuned using held-out labels. There is no single final/external threshold yet.
+
+The result is an exploratory comparison because the component models were
+chosen after seeing development results; its bootstrap intervals do not
+correct for all earlier model-selection attempts. The external cohort remains
+untouched. This script does not produce a deployable or locked ensemble.
+Results and source-file hashes are saved separately under
+`outputs/results/v6/ensemble/gp_riemann_equal_v1/` relative to the local workspace.
+`--check` validates inputs without calculating combined performance.
+
+## One external evaluation of the five selected methods
+
+The selected methods are fixed before cohort-2 evaluation: equal GP/Riemannian
+ensemble (primary), original Riemannian, Gaussian process, filter-bank
+Riemannian, and GNN (four comparison methods).
+
+```bash
+python -m src.external_top5 --config configs/local.yaml --check
+/usr/bin/caffeinate -i python -u -m src.external_top5 --config configs/local.yaml 2>&1 | tee ../external-top5.log
+```
+
+`--check` reads cohort-1 model metadata, development covariance caches and
+held-out predictions. It fits nothing and does not access cohort-2 recordings.
+The default command then runs these phases in order:
+
+1. Copy the existing final Gaussian-process and GNN locks. Tune each
+   Riemannian model's C using cohort-1 CV and refit on all accepted cohort-1
+   participants. Riemannian thresholds come from their saved development OOF
+   scores. Freeze both pipelines and preserve model hashes, settings and IDs.
+2. Freeze the ensemble's equal weights and the equal mean of the two component
+   development thresholds. No external threshold selection or calibration is
+   performed. Only after all locks and thresholds are saved can prediction begin.
+3. Predict all five methods on the same QC-accepted cohort-2 participants.
+   Recreate covariance summaries from the existing cleaned cohort-2 windows
+   using the frozen feature recipes; reuse each training-fitted tangent
+   reference, scaler, and classifier. The GNN uses its training-fitted scaler.
+4. Save every model's external scores before reporting metrics. Report ROC-AUC,
+   balanced accuracy, sensitivity, specificity, precision, F1, Brier score,
+   confusion counts and fixed-threshold subject-bootstrap confidence intervals.
+
+Optional `--prepare-only` stops after freezing the cohort-1 models. No model
+is trained on cohort 2. Reports preserve the predefined model order rather than
+selecting a new winner. After reviewing external results, changes based on
+those results require a fresh independent test set to claim confirmation.
+
+Outputs are under `outputs/results/v6/external_top5_v1/`, relative to the local
+workspace folder. The `frozen/` subfolder contains the four component locks and
+manifest; `predictions.parquet`, `model_summary.csv`, and per-model bootstrap
+and interval files hold the external results. Reruns reuse saved predictions
+and refuse changed sources, model locks or recording metadata. A file lock
+blocks simultaneous launches. An interrupted preparation reuses completed
+final fits with matching inputs; interrupted prediction may recompute scores
+until the complete five-model score file is saved. Original development outputs
+are preserved. Bootstrap intervals describe uncertainty for these fixed models
+and do not correct for the earlier exploratory model comparisons.
+
+Synthetic safety checks (no participant training or external prediction):
+
+```bash
+python -m unittest discover -s tests -p test_external_top5.py -v
+```
+
+## Local waveform dashboard
+
+Start in the repository root with the project Python environment activated.
+Install `requirements-neural.txt` and `requirements-riemann.txt`. For a new
+local setup, copy `configs/local.example.yaml` to `configs/local.yaml` and set
+the raw-data and output directories before running the pipeline. For an existing
+run, use the original configuration that produced your frozen ensemble. The
+dashboard checks its fingerprint against the frozen manifest.
+
+The waveform page expects the preprocessing manifest and frozen Gaussian
+process and Riemannian logistic regression models. Prepare those files using the
+workflow under **One external evaluation of the five selected methods**. The
+files stay in your configured local output folder.
+
+```bash
+python -m src.waveform_dashboard --config configs/local.yaml
+```
+
+The dashboard opens in your browser on the loopback address. Select one
+original study BrainVision `.eeg` file that matches the local manifest or a
+multichannel EDF with the 50 named study electrodes. The result includes a
+cleaned trace, decision threshold, and research model score. The performance
+page reports aggregate results for the original study run. The browser can
+also display that page directly from `dashboard/index.html`.

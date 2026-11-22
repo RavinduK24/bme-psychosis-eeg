@@ -1,0 +1,2 @@
+# Uses the published V2 checkpoint explicitly; does not follow changing model defaults.
+tabpfn==6.4.1

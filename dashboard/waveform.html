@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waveform analysis · EEG Study</title><link rel="stylesheet" href="style.css">
+<script defer src="study-data.js"></script><script defer src="trace.js"></script><script defer src="waveform.js"></script></head>
+<body><header class="mast"><div class="wrap bar"><span class="brand"><span class="mark">∿</span> EEG Study Dashboard</span><span class="tag">Local research demo</span></div></header>
+<main class="wrap" id="recording"><section class="intro"><p class="eyebrow">RESTING-STATE EEG · PSYCHOSIS STUDY</p><h1>Analyse a waveform</h1><p>Inspect the cleaned recording and see which study group the model predicts.</p></section>
+<nav><a href="waveform.html" aria-current="page">Upload waveform</a><a href="index.html#performance">Model performance</a></nav>
+<div class="layout"><section class="card input"><h2>Upload a recording</h2><p>Choose one original study .eeg file or a multichannel EDF with the study’s 50 named electrodes.</p>
+<label for="wave">EEG waveform</label><input id="wave" type="file" accept=".eeg,.edf">
+<p id="status" role="status">Your recording stays on this Mac.</p><button disabled id="analyse">Analyse recording <span>→</span></button></section>
+<div class="stack"><section class="card"><div class="split"><div><h2>Cleaned EEG</h2><p id="details">First usable five-second window · Fz, Cz and Pz</p></div><span id="qc" class="badge" hidden>Quality checks passed</span></div>
+<div class="plot"><p id="empty">Choose a recording to view its cleaned waveform.</p><canvas hidden id="trace" role="img" aria-label="Cleaned EEG traces for frontal, central and parietal electrodes"></canvas></div></section>
+<section class="card" hidden id="result"><h2>Research classification</h2><p>Equal-weight Gaussian process and Riemannian logistic regression</p>
+<dl class="result-grid"><div><dt>Predicted study group</dt><dd id="prediction"></dd></div><div><dt>Psychosis-class score</dt><dd id="score"></dd></div><div><dt>Decision threshold</dt><dd id="threshold"></dd></div></dl>
+<p class="footnote" id="agreement"></p><p class="footnote">Individual diagnostic confidence has not been established. This classification is for the research demonstration.</p></section>
+<section class="card"><h2>How the model performed</h2><p>Developed on 65 participants in cohort 1. Tested on 51 independent participants in cohort 2 using a fixed threshold.</p>
+<dl class="result-grid"><div><dt>Development ROC-AUC</dt><dd id="dev"></dd></div><div><dt>External ROC-AUC</dt><dd id="ext"></dd></div><div><dt>External accuracy</dt><dd id="accuracy"></dd></div></dl><p class="footnote" id="interval"></p></section></div></div></main>
+<footer class="wrap">BME EEG study · Local waveform analysis</footer></body></html>

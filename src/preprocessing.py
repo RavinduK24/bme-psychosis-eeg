@@ -183,7 +183,8 @@ def preprocess_subject(
 
     mne.set_log_level("WARNING")
     try:
-        raw = mne.io.read_raw_brainvision(vhdr_path, preload=False, verbose="ERROR")
+        reader = mne.io.read_raw_edf if vhdr_path.suffix.lower() == ".edf" else mne.io.read_raw_brainvision
+        raw = reader(vhdr_path, preload=False, verbose="ERROR")
         supplied_types = json.loads(record.get("channel_types", "{}") or "{}")
         # The released EEGLAB-exported headers use EEG001..EEG064, while
         # channels.tsv supplies electrode names in recording order (BIDS).
