@@ -1,4 +1,5 @@
 """Synthetic checks only; these never train on the user's participants."""
+import importlib.util
 import unittest
 
 import numpy as np
@@ -29,6 +30,8 @@ class RiemannBaselineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             participant_covariance(np.zeros((2, 5, 100)))
 
+    @unittest.skipUnless(importlib.util.find_spec("pyriemann"),
+                         "optional pyriemann dependency is not installed")
     def test_heldout_batch_cannot_change_reference_or_prediction_features(self):
         a = self.rng.normal(size=(10, 5, 5))
         matrices = a @ a.transpose(0, 2, 1) + np.eye(5)
@@ -41,6 +44,8 @@ class RiemannBaselineTests(unittest.TestCase):
         np.testing.assert_array_equal(reference, transformer.tangent_.reference_)
         self.assertEqual(alone.shape, (1, 15))
 
+    @unittest.skipUnless(importlib.util.find_spec("pyriemann"),
+                         "optional pyriemann dependency is not installed")
     def test_pipeline_clones_and_predicts_synthetic_subjects(self):
         a = self.rng.normal(size=(12, 5, 5))
         rows = (a @ a.transpose(0, 2, 1) + np.eye(5)).reshape(12, -1)
@@ -51,6 +56,8 @@ class RiemannBaselineTests(unittest.TestCase):
         self.assertTrue(np.isfinite(probabilities).all())
         np.testing.assert_allclose(probabilities.sum(axis=1), 1)
 
+    @unittest.skipUnless(importlib.util.find_spec("pyriemann"),
+                         "optional pyriemann dependency is not installed")
     def test_existing_nested_evaluator_accepts_covariance_pipeline(self):
         a = self.rng.normal(size=(20, 3, 3))
         X = pd.DataFrame((a @ a.transpose(0, 2, 1) + np.eye(3)).reshape(20, -1))
@@ -77,6 +84,8 @@ class RiemannBaselineTests(unittest.TestCase):
         powers = np.trace(covariance, axis1=1, axis2=2)
         self.assertGreater(powers[2], 5 * max(powers[0], powers[1], powers[3]))
 
+    @unittest.skipUnless(importlib.util.find_spec("pyriemann"),
+                         "optional pyriemann dependency is not installed")
     def test_filter_bank_references_stay_training_only_and_pipeline_clones(self):
         a = self.rng.normal(size=(12, 4, 3, 3))
         rows = (a @ a.transpose(0, 1, 3, 2) + np.eye(3)).reshape(12, -1)

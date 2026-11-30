@@ -1,5 +1,37 @@
 # Cross-cohort EEG classification
 
+Reproducible participant-level EEG classification for first-episode psychosis,
+using OpenNeuro `ds003944` for development and `ds003947` for independent
+external evaluation. The repository contains preprocessing, feature extraction,
+classical and neural models, leakage diagnostics, statistical analysis,
+explainability, notebooks, tests, and the reported summary results. Raw EEG and
+local processing caches are intentionally excluded from Git.
+
+## Submission quick start
+
+From the repository root in PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-neural.txt
+.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
+```
+
+Optional methods have separate pinned requirement files:
+`requirements-riemann.txt`, `requirements-tabpfn.txt`,
+`requirements-eegpt.txt`, and `requirements-additional-baselines.txt`.
+Tests requiring an optional package are skipped when that package is absent.
+
+The final report ROC figures can be reproduced without raw EEG:
+
+```powershell
+.\.venv\Scripts\python.exe -u -m src.plot_report_roc
+```
+
+The cleaned plotting tables and their data dictionary are in
+`reported_results/07_final_visualization_data/`. Full preprocessing and model
+commands require the OpenNeuro datasets and are documented below.
+
 ### Advanced 30-second experiments
 
 The following development-only commands use four participant-level outer folds
@@ -154,9 +186,11 @@ Run a raw waveform architecture:
 Only after choosing and locking a development-cohort model, append `--external`
 to evaluate that architecture once on cohort 2.
 
-The legacy automated test suite has been removed. Real EEG results must be
-obtained by running the pipeline; import and smoke checks do not imply a
-performance claim.
+The automated suite uses synthetic inputs to test preprocessing-independent
+logic, participant splitting, fold-local transformations, model interfaces,
+file locking, and reporting. It never retrains on the study participants.
+Real EEG performance must be obtained by running the pipeline; passing tests
+does not imply a performance claim.
 
 ## TabPFN and wavelet scattering RF baselines
 

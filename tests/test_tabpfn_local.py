@@ -48,6 +48,7 @@ class TabPFNLocalTests(unittest.TestCase):
             patch("src.train._feature_columns", return_value=list(table.columns)),
             patch("src.tabpfn_local.split_plan") as make_plan,
             patch("src.additional_baselines.run_additional_baseline") as evaluate,
+            patch("src.tabpfn_local.importlib.metadata.version", return_value="6.4.1"),
         ):
             run("configs/local.example.yaml", check=True)
             make_plan.assert_called_once()

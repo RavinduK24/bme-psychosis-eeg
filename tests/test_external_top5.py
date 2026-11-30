@@ -60,12 +60,18 @@ class ExternalTopFiveTests(unittest.TestCase):
             joblib.dump(locked, destination)
             return locked
 
-        with patch("src.external_top5.fit_locked_model", side_effect=fake_fit) as fitting:
+        package_versions = {"scikit-learn": "test", "pyriemann": "test",
+                            "numpy": "test", "torch": "test"}
+        with (patch("src.external_top5.fit_locked_model", side_effect=fake_fit) as fitting,
+              patch("src.external_top5.importlib.metadata.version",
+                    side_effect=lambda name: package_versions[name])):
             manifest = prepare(self.config, self.paths, self.output, inputs)
             self.assertEqual(fitting.call_count, 2)
         self.assertEqual(manifest["thresholds"][METHODS[0]], 0.5)
         self.assertEqual(len(manifest["locks"]), 4)
-        with patch("src.external_top5.fit_locked_model") as fitting:
+        with (patch("src.external_top5.fit_locked_model") as fitting,
+              patch("src.external_top5.importlib.metadata.version",
+                    side_effect=lambda name: package_versions[name])):
             prepare(self.config, self.paths, self.output, inputs)
             fitting.assert_not_called()
         (self.output / "frozen/gnn.pt").write_bytes(b"changed")

@@ -7,7 +7,6 @@ Default: prepare every lock first, then predict cohort 2 and save results.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import importlib.metadata
 import json
@@ -21,6 +20,7 @@ import pandas as pd
 from .config import ProjectPaths, config_hash, load_config
 from .data import assert_subject_disjoint
 from .evaluation import classification_metrics, fit_locked_model, select_threshold, stratified_bootstrap_metrics
+from .file_lock import exclusive_file_lock
 from .models import continuous_scores
 from .riemann_baseline import model_spec, participant_covariance, participant_filter_bank
 
@@ -289,11 +289,9 @@ def main():
         return
     directory = paths.results / "external_top5_v1"
     directory.mkdir(parents=True, exist_ok=True)
-    with (directory / "run.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError("The external top-five runner is already active") from exc
+    with exclusive_file_lock(
+        directory / "run.lock", "The external top-five runner is already active"
+    ):
         manifest = prepare(config, paths, directory, inputs)
         if args.prepare_only:
             print("PREPARATION COMPLETE; cohort-2 recordings have not been read.")

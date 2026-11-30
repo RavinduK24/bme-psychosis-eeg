@@ -36,6 +36,7 @@ venv/
 .mpl-cache/
 .test-tmp/
 tmp/
+submission/*.zip
 
 # Jupyter
 .ipynb_checkpoints/

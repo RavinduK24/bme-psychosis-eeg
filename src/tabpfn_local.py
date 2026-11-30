@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import importlib.metadata
 import json
@@ -12,6 +11,7 @@ import numpy as np
 from sklearn.base import clone
 
 from .config import ProjectPaths, config_hash, load_config
+from .file_lock import exclusive_file_lock
 from .riemann_baseline import split_plan
 
 
@@ -54,11 +54,9 @@ def run(config_path, check=False):
                   "features_sha256": hashlib.sha256(table_path.read_bytes()).hexdigest(),
                   "participant_ids": table.participant_id.tolist()}
     provenance_path = directory / "input_provenance.json"
-    with (directory / "run.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError("A TabPFN run is already using this folder") from exc
+    with exclusive_file_lock(
+        directory / "run.lock", "A TabPFN run is already using this folder"
+    ):
         if provenance_path.exists():
             if json.loads(provenance_path.read_text()) != provenance:
                 raise RuntimeError("Saved TabPFN inputs/settings differ; preserve these results and use a new result root")

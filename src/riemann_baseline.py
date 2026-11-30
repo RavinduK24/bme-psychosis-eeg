@@ -6,7 +6,6 @@ No downloading, preprocessing, external evaluation, or model locking occurs.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import json
 from pathlib import Path
@@ -23,6 +22,7 @@ from sklearn.utils.validation import check_is_fitted
 
 from .config import ProjectPaths, config_hash, load_config
 from .evaluation import bootstrap_oof_predictions, nested_cv_evaluate, repeated_subject_splits
+from .file_lock import exclusive_file_lock
 from .models import ModelSpec
 
 
@@ -226,11 +226,10 @@ def run(config_path: str, check_inputs: bool = False, filter_bank: bool = False)
     feature_set = "filter_bank_riemann" if filter_bank else "riemann_covariance"
     directory = paths.results / "baseline_individual" / feature_set / name
     directory.mkdir(parents=True, exist_ok=True)
-    with (directory / "run.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError("A Riemannian run is already using this result folder") from exc
+    with exclusive_file_lock(
+        directory / "run.lock",
+        "A Riemannian run is already using this result folder",
+    ):
         provenance = {
             "config_hash": config_hash(config), "method": method,
             "preprocessing_hash": preprocessing_hash, "channels": channels,
