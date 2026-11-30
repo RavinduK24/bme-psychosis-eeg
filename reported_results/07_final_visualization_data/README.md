@@ -13,12 +13,35 @@ the ROC score; `label` is the ground truth (1 = Psychosis, 0 = Control).
 Group a prediction file by `model`, then call
 `sklearn.metrics.roc_auc_score(label, score)`.
 
+To regenerate the three report-ready ROC figures from this folder:
+
+```powershell
+.\.venv\Scripts\python.exe -u -m src.plot_report_roc
+```
+
+The PNG files are written to `figures/`. Cohort 1 curves average repeated
+out-of-fold scores to one score per participant before calculating the ROC;
+Cohort 2 and leakage-diagnostic curves already contain one score per
+participant.
+
 | File | Contents |
 |---|---|
 | `ensemble_cohort1_oof_predictions.csv` | Cohort 1 out-of-fold predictions. Columns: `model`, `participant_id`, `label`, `score`, `fold_threshold`, `repeat`, `fold`. Models: `gpc`, `gru`, `equal_ensemble`, `stack`. |
 | `top5_cohort1_oof_predictions_all_repeats.csv` | The same for the top-5 feature-set models, across every repeat and fold. Columns: `participant_id`, `model`, `repeat`, `fold`, `label`, `score`, `fold_threshold`, `fold_prediction`. |
 | `ensemble_cohort2_external_predictions.csv` | Cohort 2 (external) scores for the ensemble members, with a thresholded `prediction`. |
 | `top5_cohort2_external_predictions.csv` | Cohort 2 (external) scores for the top-5 feature-set models. |
+| `leakage_gpc_random_window_predictions.csv` | Participant-level GPC scores from the intentionally leaky random-window protocol. |
+| `leakage_gpc_grouped_participant_predictions.csv` | Participant-level GPC scores from participant-grouped validation. |
+| `leakage_rbf_svm_random_window_predictions.csv` | Participant-level RBF-SVM scores from the intentionally leaky random-window protocol. |
+| `leakage_rbf_svm_grouped_participant_predictions.csv` | Participant-level RBF-SVM scores from participant-grouped validation. |
+
+## Generated ROC figures
+
+| File | Intended use |
+|---|---|
+| `figures/roc_final_five_cross_cohort.png` | Main model figure: final five models in Cohort 1 repeated OOF validation and the independent Cohort 2 test. |
+| `figures/roc_external_ensembles.png` | Ensemble comparison on Cohort 2. |
+| `figures/roc_participant_leakage_diagnostic.png` | Validation-method figure contrasting random-window leakage with participant-grouped evaluation. |
 
 ## Per-participant mean scores
 
