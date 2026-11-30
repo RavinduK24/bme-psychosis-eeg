@@ -14,13 +14,15 @@ From the repository root in PowerShell:
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-neural.txt
-.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 ```
 
 Optional methods have separate pinned requirement files:
 `requirements-riemann.txt`, `requirements-tabpfn.txt`,
 `requirements-eegpt.txt`, and `requirements-additional-baselines.txt`.
-Tests requiring an optional package are skipped when that package is absent.
+Submission ZIPs omit the development test suite and its configuration.
+The Git checkout retains these checks; developers can run them with
+`python -m pytest -q -p no:cacheprovider`. Tests requiring an optional package
+are skipped when that package is absent.
 
 The final report ROC figures can be reproduced without raw EEG:
 

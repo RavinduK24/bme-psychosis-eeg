@@ -1,0 +1,3 @@
+# Keep development checks in Git but omit them from submission/source archives.
+tests/ export-ignore
+pytest.ini export-ignore
